@@ -1,5 +1,6 @@
 //! Disposable `PostgreSQL` database per integration test.
 
+use sqlx::AssertSqlSafe;
 use sqlx::Executor as _;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use uuid::Uuid;
@@ -28,8 +29,10 @@ impl TestDatabase {
             .connect(&admin_url)
             .await
             .map_err(PersistenceError::Connect)?;
+        // The name is a fixed prefix plus a hex UUID generated above, and an identifier cannot
+        // be a bind parameter.
         admin
-            .execute(format!(r#"create database "{name}""#).as_str())
+            .execute(AssertSqlSafe(format!(r#"create database "{name}""#)))
             .await
             .map_err(PersistenceError::Query)?;
         admin.close().await;
@@ -60,8 +63,12 @@ impl TestDatabase {
             .connect(&admin_url())
             .await
             .map_err(PersistenceError::Connect)?;
+        // `self.name` comes only from `create`: a fixed prefix plus a hex UUID.
         admin
-            .execute(format!(r#"drop database if exists "{}" with (force)"#, self.name).as_str())
+            .execute(AssertSqlSafe(format!(
+                r#"drop database if exists "{}" with (force)"#,
+                self.name
+            )))
             .await
             .map_err(PersistenceError::Query)?;
         admin.close().await;

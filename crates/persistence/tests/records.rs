@@ -78,8 +78,12 @@ async fn fact_rows_are_owner_scoped_and_candidate_upserts_stay_unique()
     ];
 
     let mut counts = Vec::new();
-    for table in ["fetches", "artifacts", "candidates"] {
-        let count: i64 = sqlx::query_scalar(&format!("select count(*) from extractor.{table}"))
+    for (table, sql) in [
+        ("fetches", "select count(*) from extractor.fetches"),
+        ("artifacts", "select count(*) from extractor.artifacts"),
+        ("candidates", "select count(*) from extractor.candidates"),
+    ] {
+        let count: i64 = sqlx::query_scalar(sql)
             .fetch_one(database.database.pool())
             .await?;
         counts.push((table, count));

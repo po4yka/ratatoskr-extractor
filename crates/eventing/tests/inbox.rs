@@ -23,12 +23,24 @@ async fn one_command_creates_one_queued_run_under_redelivery()
         Reception::Duplicate
     );
 
-    for (table, expected) in [
-        ("extractor.inbox_events", 1_i64),
-        ("extractor.sources", 1_i64),
-        ("extractor.extraction_runs", 1_i64),
+    for (table, sql, expected) in [
+        (
+            "extractor.inbox_events",
+            "select count(*) from extractor.inbox_events",
+            1_i64,
+        ),
+        (
+            "extractor.sources",
+            "select count(*) from extractor.sources",
+            1_i64,
+        ),
+        (
+            "extractor.extraction_runs",
+            "select count(*) from extractor.extraction_runs",
+            1_i64,
+        ),
     ] {
-        let count: i64 = sqlx::query_scalar(&format!("select count(*) from {table}"))
+        let count: i64 = sqlx::query_scalar(sql)
             .fetch_one(database.database.pool())
             .await?;
         assert_eq!(count, expected, "{table}");

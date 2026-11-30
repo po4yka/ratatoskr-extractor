@@ -49,7 +49,7 @@ impl<'a> Element<'a> {
         match &self.node.value().kind {
             NodeKind::Element { attrs } => attrs
                 .iter()
-                .find(|attribute| attribute.name.local.as_ref() == name)
+                .find(|attribute| &*attribute.name.local == name)
                 .map(|attribute| attribute.value.as_ref()),
             _ => None,
         }

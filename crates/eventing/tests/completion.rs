@@ -7,7 +7,7 @@ use extractor_eventing::{
     store_document_ir,
 };
 use extractor_persistence::test_support::TestDatabase;
-use extractor_test_support::capture::CaptureCommandJson;
+use extractor_test_support::capture::{CaptureCommandJson, sha256_hex};
 use extractor_test_support::{MAX_EVENT_BYTES, TemporaryBlobRoot};
 use ratatoskr_document_contracts::{
     ContentDocumentExtracted, Document, DocumentAddress, DocumentBlock, DocumentProvenance,
@@ -18,7 +18,6 @@ use ratatoskr_identifiers::{
     BlobOwner, BlobRef, BlockId, ContentDigest, DigestAlgorithm, DigestHex, MediaType, UserId,
 };
 use ratatoskr_operation_contracts::{OperationReported, OperationStatus};
-use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;
 
 const SUBJECT: &str = "cmd.content.capture.requested.v1";
@@ -668,10 +667,7 @@ fn document_with_text(
         block_id: BlockId::parse("018f0000-0000-7000-8000-000000000099")?,
         text: text.to_owned(),
     }];
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(ratatoskr_identifiers::canonical_json(&blocks)?.as_bytes())
-    );
+    let digest = sha256_hex(&ratatoskr_identifiers::canonical_json(&blocks)?);
     let content_digest = ContentDigest {
         algorithm: DigestAlgorithm::Sha256,
         hex: DigestHex::parse(&digest)?,
