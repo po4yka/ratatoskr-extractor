@@ -24,7 +24,7 @@ jobs:
       EXTRACTOR_TEST_NATS_URL: nats://127.0.0.1:4222
     services:
       postgres:
-        image: postgres:17@sha256:e38411452a464af89e5adadb8d223bf53b898d47d6ef918b2d58c08707350449
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_USER: extractor
           POSTGRES_PASSWORD: extractor
@@ -44,7 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Start NATS with JetStream
         run: |
-          docker run -d --name nats -p 4222:4222 -p 8222:8222 nats:2-alpine \
+          docker run -d --name nats -p 4222:4222 -p 8222:8222 nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a \
             --jetstream --http_port 8222
           for _ in $(seq 1 30); do
             if curl -sf http://127.0.0.1:8222/healthz | grep -q ok; then exit 0; fi
@@ -195,8 +195,8 @@ jobs:
           docker run -d --name smoke-db --network host \
             -e POSTGRES_USER=extractor -e POSTGRES_PASSWORD=extractor -e POSTGRES_DB=extractor \
             -e POSTGRES_INITDB_ARGS="--locale-provider=icu --icu-locale=und-x-icu --encoding=UTF8" \
-            postgres:17@sha256:e38411452a464af89e5adadb8d223bf53b898d47d6ef918b2d58c08707350449
-          docker run -d --name smoke-bus --network host nats:2-alpine --jetstream --http_port 8222
+            postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+          docker run -d --name smoke-bus --network host nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a --jetstream --http_port 8222
           for _ in $(seq 1 60); do
             if docker exec smoke-db pg_isready -h 127.0.0.1 -U extractor -d extractor >/dev/null 2>&1 \
               && curl -sf http://127.0.0.1:8222/healthz >/dev/null; then

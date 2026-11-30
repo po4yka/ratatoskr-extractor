@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:17
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     environment:
       POSTGRES_USER: extractor
       POSTGRES_PASSWORD: extractor
@@ -15,7 +15,7 @@ services:
       retries: 30
 
   nats:
-    image: nats:2-alpine
+    image: nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
     container_name: ratatoskr-extractor-nats
     command: ["--jetstream", "--store_dir=/data", "--http_port=8222"]
     ports:
