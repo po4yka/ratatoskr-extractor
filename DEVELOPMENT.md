@@ -63,7 +63,7 @@ sync with the root workspace's pins by hand. Before installing the nightly toolc
 job checks that fuzz/Cargo.toml's pinned revision matches the root workspace's, then runs
 `cargo check --locked` against fuzz/ on the pinned stable toolchain, so a dependency-graph or type
 error surfaces in seconds rather than after the nightly toolchain and cargo-fuzz build below. The
-job then uses `nightly-2026-06-11` and `cargo-fuzz 0.13.1` to run the committed seed corpus for
+job then uses `nightly-2026-06-11` and `cargo-fuzz 0.13.2` to run the committed seed corpus for
 HTML, PDF, and URL classification targets for 15 seconds each. For a local smoke run:
 
 ```bash
