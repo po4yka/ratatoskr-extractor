@@ -410,9 +410,10 @@ fn paced_fetcher(port: u16, interval_ms: u64, total_timeout_ms: u64) -> SafeFetc
     let config = FetchConfig {
         max_url_length: 2048,
         allowed_ports: vec![port],
-        connect_timeout_ms: 1_000,
-        first_byte_timeout_ms: 1_000,
-        read_idle_timeout_ms: 1_000,
+        // No phase limit is tighter than the total, so only the total bounds a paced request.
+        connect_timeout_ms: total_timeout_ms,
+        first_byte_timeout_ms: total_timeout_ms,
+        read_idle_timeout_ms: total_timeout_ms,
         total_timeout_ms,
         max_wire_bytes: 1 << 20,
         max_decoded_bytes: 1 << 20,
@@ -449,8 +450,13 @@ async fn requests_to_same_host_are_spaced_by_min_interval() {
 
 #[tokio::test]
 async fn pacing_never_extends_operation_deadline() {
-    let (addr, _arrivals) = spawn_plain_server();
-    let fetcher = paced_fetcher(addr.port(), 500, 150);
+    // Both requests get the same budget, and the first one does real loopback I/O, so the budget
+    // must be long enough for a loaded machine. The pacing interval is far longer than the budget,
+    // so the second slot stays past the second request's deadline.
+    let budget = Duration::from_secs(10);
+    let interval = Duration::from_mins(1);
+    let (addr, arrivals) = spawn_plain_server();
+    let fetcher = paced_fetcher(addr.port(), millis(interval), millis(budget));
     let url = format!("http://{addr}/deadline");
 
     let first = fetcher.fetch_for_test(FetchRequest::new(&url)).await;
@@ -465,7 +471,16 @@ async fn pacing_never_extends_operation_deadline() {
         "a wait beyond the remaining deadline surfaces the existing deadline class"
     );
     assert!(
-        elapsed < Duration::from_millis(400),
+        elapsed < budget,
         "pacing waited past the operation budget ({elapsed:?})"
     );
+    assert_eq!(
+        arrivals.lock().expect("arrival log").len(),
+        1,
+        "the request that cannot start before the deadline is never sent"
+    );
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).expect("a test duration fits in u64")
 }
