@@ -10,6 +10,11 @@ ignore = [
     # not compiled. Revisit when an nkeys release resolves to curve25519-dalek >= 5.1.0.
     # Review by 2027-03-01.
     "RUSTSEC-2026-0620",
+    # RUSTSEC-2026-0192: ttf-parser is unmaintained. No fixed release exists. It reaches this
+    # workspace only through `lopdf` 0.42, which `pdf-extract` 0.12.1 (the latest) requires, for
+    # fonts embedded in a PDF. The advisory reports no vulnerability. Revisit when a pdf-extract
+    # release moves off lopdf 0.42 or drops ttf-parser. Review by 2027-03-01.
+    "RUSTSEC-2026-0192",
 ]
 
 [licenses]

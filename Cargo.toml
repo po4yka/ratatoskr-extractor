@@ -49,7 +49,7 @@ ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contract
 ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
 
 async-compression = { version = "0.4.54", default-features = false, features = ["brotli", "gzip", "tokio", "zstd"] }
-async-nats = "0.53.0"
+async-nats = { version = "0.53.0", default-features = false, features = ["server_2_10", "server_2_11", "server_2_12", "server_2_14", "service", "aws-lc-rs", "jetstream", "nkeys", "crypto", "object-store", "kv", "websockets", "nuid"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "matched-path", "tokio", "tracing"] }
 bytes = "1.12.2"
 chromiumoxide = { version = "0.9.1", default-features = false, features = [] }
@@ -66,7 +66,7 @@ metrics = "0.25.1"
 metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 nkeys = "0.6.0"
 opentelemetry = "0.33.1"
-opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["grpc-tonic", "trace", "tls-ring", "tls-roots", "tls-webpki-roots"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["grpc-tonic", "trace", "tls-aws-lc", "tls-roots", "tls-webpki-roots"] }
 opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio", "trace"] }
 # Held at 0.42: pdf-extract 0.12 (latest) takes lopdf 0.42's `Document` in its API. The default
 # features (chrono, jiff, rayon, time) add chrono (RUSTSEC-2026-0543, unmaintained), date
@@ -78,7 +78,7 @@ secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-sqlx = { version = "0.9.1", default-features = false, features = ["json", "runtime-tokio", "tls-rustls-ring", "postgres", "uuid"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["json", "runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "uuid"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
