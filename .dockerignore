@@ -7,5 +7,3 @@ fuzz/target/
 .omc/
 .agents/
 .claude/
-.opencode/
-openspec/
