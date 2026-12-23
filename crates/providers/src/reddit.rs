@@ -98,8 +98,7 @@ pub(crate) fn from_listings(
 /// Collects comment postings out of a replies value that is a full listing object.
 fn walk_replies(replies: &serde_json::Value) -> Vec<Posting> {
     serde_json::from_value::<Listing>(replies.clone())
-        .map(|listing| listing.data.children)
-        .unwrap_or_default()
+        .map_or_default(|listing| listing.data.children)
 }
 
 fn push_text(

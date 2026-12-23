@@ -399,8 +399,7 @@ impl CaseReport {
         };
         let overlap = self
             .overlap
-            .map(|overlap| format!(", overlap {overlap:.3}"))
-            .unwrap_or_default();
+            .map_or_default(|overlap| format!(", overlap {overlap:.3}"));
         format!(
             "- `{}` ({}) — legacy {legacy} via `{}`, current {current}{overlap}",
             self.name, self.source_address, self.legacy.capture_path

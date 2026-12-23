@@ -70,7 +70,7 @@ async fn renders_a_page_under_budgets() -> Result<(), Box<dyn std::error::Error>
     );
     assert_eq!(outcome.final_url, command.url);
     assert_eq!(outcome.evidence.blocked_requests, 1, "the image is denied");
-    assert!(!outcome.evidence.hops.is_empty());
+    assert_ne!(outcome.evidence.hops, [] as [render_job::RedirectHop; 0]);
     Ok(())
 }
 

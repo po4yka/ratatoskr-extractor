@@ -568,7 +568,10 @@ async fn a_document_under_the_limit_still_succeeds() -> Result<(), Box<dyn std::
         return Err("expected one operation report".into());
     };
     assert_eq!(report.status, OperationStatus::Succeeded);
-    assert!(report.warnings.is_empty());
+    assert_eq!(
+        report.warnings,
+        [] as [ratatoskr_error_contracts::WarningEnvelope; 0]
+    );
     report.validate()?;
     database.cleanup().await?;
     Ok(())

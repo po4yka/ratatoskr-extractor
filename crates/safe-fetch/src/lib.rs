@@ -238,7 +238,6 @@ impl SafeFetcher {
     /// # Errors
     ///
     /// Returns [`SafeFetchError`] for URL, network, limit, cache, or artifact failures.
-    #[must_use]
     pub fn fetch(
         &self,
         request: FetchRequest,

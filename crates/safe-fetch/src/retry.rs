@@ -21,11 +21,9 @@ pub(super) fn retry_after_at(
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
     }
-    httpdate::parse_http_date(value).ok().map(|target| {
-        target
-            .duration_since(now)
-            .map_or(Duration::ZERO, |delay| delay)
-    })
+    httpdate::parse_http_date(value)
+        .ok()
+        .map(|target| target.duration_since(now).unwrap_or(Duration::ZERO))
 }
 
 pub(super) fn delay(retry_index: u16, seed: u32, retry_after: Option<Duration>) -> Duration {

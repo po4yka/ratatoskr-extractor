@@ -229,7 +229,6 @@ async fn http_get(
         .parse()?;
     let body = response
         .split_once("\r\n\r\n")
-        .map(|(_, body)| body.to_owned())
-        .unwrap_or_default();
+        .map_or_default(|(_, body)| body.to_owned());
     Ok((status, body))
 }

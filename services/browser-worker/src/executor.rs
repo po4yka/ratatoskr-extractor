@@ -263,7 +263,7 @@ async fn render_in_context(
             .unwrap_or_else(|| command.url.clone()),
         dom: dom.into_bytes(),
         evidence: NetworkEvidence {
-            hops: hops_log.lock().map(|hops| hops.clone()).unwrap_or_default(),
+            hops: hops_log.lock().map_or_default(|hops| hops.clone()),
             blocked_requests: blocked.load(Ordering::Relaxed),
         },
     })

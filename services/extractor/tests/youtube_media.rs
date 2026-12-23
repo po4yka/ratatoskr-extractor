@@ -104,15 +104,15 @@ impl MediaDownloader for OversizedFake {
 struct FailingFake;
 
 impl MediaDownloader for FailingFake {
-    async fn download(
+    fn download(
         &self,
         _video_url: &str,
         _max_item_bytes: u64,
         _working_dir: &Path,
-    ) -> Result<DownloadedMedia, MediaDownloadError> {
-        Err(MediaDownloadError {
+    ) -> impl Future<Output = Result<DownloadedMedia, MediaDownloadError>> {
+        std::future::ready(Err(MediaDownloadError {
             class: "media_download_timeout",
-        })
+        }))
     }
 }
 
