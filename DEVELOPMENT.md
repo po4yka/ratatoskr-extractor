@@ -1,20 +1,22 @@
 # Developing Ratatoskr Extractor
 
 > Status: Active
-> Last reviewed: 2026-08-21
+> Last reviewed: 2026-12-23
 
 The Rust workspace implements every item in `docs/IMPLEMENTATION_PLAN.md`: foundation, URL/SSRF policy, bounded fetch,
 parse-once HTML candidates, deterministic quality selection, Document IR, PostgreSQL/JetStream
 inbox/outbox integration, direct PDF extraction, the Hacker News and Reddit provider adapters with
-link-post resolution, the isolated browser worker whose escalation runs through one gated policy
+link-post resolution, the YouTube transcript adapter with gated media archival, PDF captures from the
+Telegram blob store, the isolated browser worker whose escalation runs through one gated policy
 (`render.enabled`, `render.allowed_hosts`, `render.max_escalations_per_day`), the offline golden
 corpus/fuzzing/performance evidence, and independent legacy-shadow cutover recommendations.
 PDFs without a text layer degrade explicitly; OCR stays out of scope. Delegated platform routes
-(GitHub, X, Instagram, Threads, Telegram) remain unimplemented here.
+remain unimplemented: a GitHub, X, Instagram or Threads URL is classified, then fetched as a generic
+public page.
 
 ## Toolchain and gate
 
-`rust-toolchain.toml` pins Rust 1.97. Every command uses the committed lock file.
+`rust-toolchain.toml` pins Rust 1.97.0. Every command uses the committed lock file.
 
 ### Rust - the CI gate
 

@@ -6,9 +6,9 @@ references:
 context: |
   `ratatoskr-extractor` — Turns external URLs and files into deterministic, provenance-preserving documents. Its design is fetch once, parse once, score deterministically, and escalate to a browser only when necessary.
 
-  Stack: Rust/Tokio, Reqwest/Rustls, html5ever/scraper, PDF adapters, SQLx/PostgreSQL, BlobStore, Chromium behind a BrowserRenderer, tracing, testcontainers, fuzz and property tests.
+  Stack: Rust/Tokio, Reqwest/Rustls, html5ever/ego-tree, lopdf/pdf-extract, SQLx/PostgreSQL, BlobStore, Chromium behind a RenderExecutor, tracing, compose services for integration tests, a golden corpus and fuzz targets.
 
-  The service foundation, safe URL routing and fetch, parse-once HTML selection, Document IR, PostgreSQL and JetStream pipeline, and direct PDF extraction are implemented. Provider adapters, OCR, the browser worker, and broad corpus and performance work remain planned.
+  The service foundation, safe URL routing and fetch, parse-once HTML selection, Document IR, PostgreSQL and JetStream pipeline, direct PDF extraction, the Hacker News, Reddit and YouTube adapters, the isolated browser worker, and the offline corpus, fuzz, performance and legacy-comparison gates are implemented. OCR and delegation of platform URLs to their services remain planned.
 
   The gate command list is the fenced block in DEVELOPMENT.md. That list and .github/workflows/ci.yml are one list, and a step in ci.yml fails when they differ, so change both or neither.
 

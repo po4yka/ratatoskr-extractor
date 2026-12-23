@@ -1,8 +1,12 @@
 # Ratatoskr Extractor Architecture
 
 > Status: target architecture. The service foundation, safe URL routing and fetch, parse-once HTML
-> selection, Document IR, PostgreSQL/JetStream pipeline, and direct PDF extraction are implemented.
-> Provider adapters, OCR, the browser worker, and broad corpus/performance work remain planned.
+> selection, Document IR, PostgreSQL/JetStream pipeline, direct PDF extraction, the Hacker News,
+> Reddit and YouTube adapters, the isolated browser worker, and the offline corpus, fuzzing and
+> performance gates are implemented. OCR, delegation to platform services, conditional fetching in the
+> pipeline, the host strategy cache and the wider corpus remain planned. Where a name here differs
+> from the tree, the tree is right: see `README.md` for the crates, `schema.sql` for the tables, and
+> `INTERFACES.md` for the commands and events.
 
 ## 1. Purpose
 
@@ -53,6 +57,8 @@ flowchart LR
 Provider-specific APIs route authoritative provider objects directly to their owning services. The extractor handles generic web/PDF content and explicit browser escalation.
 
 ## 3. Repository structure
+
+This was the planned layout. `README.md` (section Implemented workspace) lists the real crates.
 
 ```text
 ratatoskr-extractor/
@@ -299,34 +305,35 @@ Thresholds are configuration tied to a scorer version and calibrated on the gold
 ## 10. Document IR
 
 The canonical output is the shared structured document contract. Its shape is owned by
-`ratatoskr-contracts` (milestone 5, `docs/ARCHITECTURE.md` section 6.1); the copy below tracks that
-definition and is not an independent one.
+`ratatoskr-contracts` (crate `document-contracts`); the copy below tracks that definition and is not an
+independent one.
 
 ```rust
 pub struct Document {
     pub document_id: DocumentId,
-    pub metadata: DocumentMetadata,
-    pub blocks: Vec<Block>,
-    pub provenance: Vec<SourceSpan>,
-    pub content_hash: String,
-    pub document_ir_version: u32,
+    pub source_address: DocumentAddress,
+    pub content_digest: ContentDigest,
+    pub title: Option<String>,
+    pub language: Option<LanguageTag>,
+    pub blocks: Vec<DocumentBlock>,
+    pub provenance: Vec<DocumentProvenance>,
 }
 ```
 
-The version field is `document_ir_version`, not `schema_version`. In Ratatoskr `schema_version` means
-the envelope major and nothing else, and the contracts field lint rejects that name on any contract
-other than the event envelope.
+The document carries no version field. The major in the event type is the version of the contract, and
+in Ratatoskr `schema_version` means the envelope major and nothing else.
 
-The identity of the extraction engine is provenance, not document content: it is carried in
-`SourceSpan` with the extraction strategy, per contracts section 6.2. The canonical document must not
-embed extraction-engine implementation details.
+The identity of the extraction engine is provenance, not document content: `DocumentProvenance` carries
+the extraction strategy and the source blob for one block. The canonical document must not embed
+extraction-engine implementation details.
 
 IR requirements:
 
 - preserve reading order;
-- retain headings, paragraphs, lists, quotes, code, tables, and images;
-- preserve unknown block types rather than discard data;
-- attach source provenance at block or span granularity;
+- retain headings and paragraphs today; lists, quotes, code, tables, and images follow when the
+  contract gains those block kinds (contracts ADR-0010);
+- keep what the contract cannot represent in the raw blob rather than discard data;
+- attach source provenance to each block;
 - normalize text without rewriting meaning;
 - keep raw HTML/PDF separately in BlobStore;
 - generate Markdown, sanitized HTML, plain text, and LLM context as derived views.
@@ -405,6 +412,8 @@ expires_at
 Strategy is advisory and expires. It cannot bypass current SSRF or security policy.
 
 ## 13. Commands and events
+
+This is the target set. [`INTERFACES.md`](INTERFACES.md) lists the subjects that exist.
 
 ### 13.1. Commands consumed
 
@@ -605,7 +614,7 @@ Comparison focuses on completeness, boilerplate, latency, resource use, and brow
 6. Every redirect is revalidated against SSRF policy.
 7. Raw evidence is retained separately from normalized output.
 8. Provider APIs are preferred for authoritative provider content.
-9. Unknown blocks and parser warnings are preserved.
+9. Content that the IR cannot represent stays available in the raw blob.
 10. Resource budgets are explicit and observable.
 11. Delivery is at-least-once and handlers are idempotent.
 12. Quality decisions are versioned and explainable.

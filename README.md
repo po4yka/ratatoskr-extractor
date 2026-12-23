@@ -31,7 +31,7 @@
 
 The legacy backend relies on a long fallback chain of overlapping HTTP, browser, sidecar, and LLM-driven scraper frameworks. Ratatoskr replaces that topology with one owned extraction pipeline and a separate, isolated Chromium process.
 
-This repository is expected to provide two deployables:
+This repository provides two deployables:
 
 ```text
 ratatoskr-extractor
@@ -50,12 +50,18 @@ crates/blob-store    extractor-owned content-addressed artifacts and BlobRef ver
 crates/safe-fetch    pooled HTTP, redirects, limits, decoding, cache validation, and retry
 crates/document-ir   bounded HTML5 parse-once candidates, quality selection, and shared Document IR
 crates/pdf           bounded direct PDF text extraction into the shared Document IR
-crates/youtube       bounded YouTube transcript conversion and gated media archival
+crates/providers     Hacker News and Reddit conversion into the shared Document IR
+crates/youtube       bounded YouTube transcript conversion and identity
+crates/render-job    typed render command and result messages for the browser worker
 crates/persistence   finite PostgreSQL pool and the one editable extractor schema
 crates/eventing      typed command inbox, leased worker records, outbox, and JetStream ACKs
 crates/test-support  deterministic local network and storage fixtures
-services/extractor   command consumer, fetch/parse worker, publisher, health, and joined shutdown
-deploy/systemd       production unit and environment example
+services/extractor   command consumer, fetch/parse worker, publisher, gated media archival, health,
+                     and joined shutdown
+services/browser-worker  isolated Chromium rendering for escalated jobs
+tools/corpus         golden corpus, performance report, and legacy shadow comparison
+fuzz                 separate Cargo workspace with the HTML, PDF, and URL fuzz targets
+deploy               systemd unit, environment examples, and the database and bus grants
 ```
 
 The service exposes only `/health/live`, `/health/ready`, `/metrics`, and `/version`; capture work
@@ -81,13 +87,14 @@ The ordinary path performs one network fetch. Candidate extractors compete over 
 
 ## Source classification
 
-Routing happens before generic article extraction. Direct PDF extraction, the Hacker News and
-Reddit adapters, and the YouTube transcript adapter are implemented; remaining planned source
-adapters include:
+Routing happens before generic article extraction. Ordinary HTML articles, direct PDF extraction, PDF
+files that the Telegram service stored, the Hacker News and Reddit adapters, and the YouTube
+transcript adapter are implemented. Still planned:
 
-- ordinary HTML articles (fallback path);
-- platform URLs routed to GitHub, X, Instagram, Threads, Telegram, or AI-archive services;
-- user-supplied text and files.
+- delegation of platform URLs to the GitHub, X, Instagram, Threads, Telegram, or AI-archive services.
+  The router classifies GitHub, X, Instagram, and Threads hosts today, but the pipeline still fetches
+  such a URL as a generic public page;
+- user-supplied text and other file formats.
 
 YouTube transcript timing stays extractor-owned: per-block time ranges live in a diagnostics
 artifact keyed by block index beside the raw timed-text blob, so reprocessing needs no network.
@@ -118,8 +125,8 @@ Raw response metadata and body hashes are retained as provenance. Sensitive URL 
 
 ## Parse once, extract many
 
-HTML is parsed once using an HTML5 parser. Item 4 emits headings and paragraphs with block-level
-raw-blob provenance. Item 5 runs three deterministic candidates over that same DOM:
+HTML is parsed once using an HTML5 parser. It yields headings and paragraphs with block-level raw-blob
+provenance. Three deterministic candidates run over that same DOM:
 
 - semantic `<article>` and `<main>` extraction;
 - Readability-compatible extraction;
@@ -136,8 +143,8 @@ the shared `ratatoskr-document-contracts::Document`; its current block variants 
 
 ```rust
 pub enum DocumentBlock {
-    Heading { level: u8, text: String },
-    Paragraph { text: String },
+    Heading { block_id: BlockId, level: u8, text: String },
+    Paragraph { block_id: BlockId, text: String },
 }
 ```
 
@@ -150,7 +157,7 @@ The IR enables later generation of:
 - block-level citations;
 - future renderers without re-fetching the source.
 
-Provider-specific information that cannot yet be represented remains available through raw blob references and extension metadata.
+Provider-specific information that cannot yet be represented remains available through raw blob references.
 
 ## Quality scoring
 
@@ -191,32 +198,28 @@ owner approval and a separate cutover change are mandatory.
 
 ## Browser escalation
 
-The browser worker is invoked only when static retrieval cannot produce acceptable content, such as:
-
-- an empty JavaScript shell;
-- hydration-dependent article content;
-- a known host policy requiring rendering;
-- a permitted user-session-backed operation;
-- a deterministic quality score below the browser threshold.
+The browser worker is invoked only when static retrieval cannot produce acceptable content. Today that
+means an empty JavaScript shell whose direct extraction was rejected on quality. A host policy that
+requires rendering and an authorized session-backed operation are not implemented.
 
 The worker:
 
 - reuses a Chromium process while isolating each job in a fresh context;
-- blocks unnecessary images, video, fonts, trackers, and ads when possible;
+- blocks images, fonts, audio, and video;
 - enforces navigation, resource, memory, CPU, and wall-clock limits;
 - exits cleanly after `BROWSER_MAX_JOBS_PER_PROCESS` terminal jobs so its supervisor restarts it with fresh Chromium;
 - returns rendered DOM, final URL, response metadata, and network evidence;
 - does not run article interpretation or LLM agents.
 
-Escalation passes one deterministic policy: rendering enabled AND empty-shell evidence AND the host permitted by `render.allowed_hosts` (empty list means unrestricted) AND the durable per-day budget in `render.max_escalations_per_day` still has capacity. A denied escalation publishes no render command and records which gate refused.
+Escalation passes one deterministic policy: the direct result was rejected on quality AND rendering is enabled AND empty-shell evidence AND the host permitted by `render.allowed_hosts` (empty list means unrestricted) AND the durable per-day budget in `render.max_escalations_per_day` still has capacity. A denied escalation publishes no render command and records which gate refused.
 
-Browser control remains behind a replaceable `BrowserRenderer` interface. Multiple expensive browser engines are not raced by default.
+Browser control remains behind the replaceable `RenderExecutor` trait. Multiple expensive browser engines are not raced by default.
 
 ## Caching and strategy learning
 
-Planned cache keys include normalized URL, redirect-resolved canonical URL, content hash, extractor version, and relevant request policy. Conditional requests avoid downloading unchanged content.
+`crates/safe-fetch` can revalidate a prior verified artifact with a conditional request, but the pipeline does not pass one yet, so each run downloads the source. Planned cache keys include normalized URL, redirect-resolved canonical URL, content hash, extractor version, and relevant request policy.
 
-A bounded domain-strategy cache may record:
+A bounded domain-strategy cache is planned and may record:
 
 ```text
 host
@@ -239,8 +242,8 @@ artifact is announced with the shared `BlobRef` contract, which carries owner, S
 effective media type, and exact length. It carries no filesystem path and does not cause an HTTP
 hop to local storage.
 
-Item 6 adds the editable `schema.sql`, inbox/run/fetch/artifact/outbox records, and acknowledged
-JetStream delivery. There is no migration ledger while the product remains in development.
+The editable `schema.sql` holds the inbox, run, fetch, artifact, candidate, and outbox records.
+There is no migration ledger while the product remains in development.
 
 ## Events
 
@@ -317,29 +320,26 @@ ratatoskr_extractor_runs_total{outcome}
 ratatoskr_extractor_parse_duration_seconds
 ```
 
-Candidate-score, selected-strategy, browser, and cache-rate telemetry remains scoped to the
-capabilities that produce it. The offline shadow report retains per-class comparison evidence without
+Candidate-score, selected-strategy, and browser metrics do not exist yet; those facts are stored with
+the run. The offline shadow report retains per-class comparison evidence without
 adding a second production extraction path.
 
 ## Golden corpus and migration
 
-Item 5 includes four minimized synthetic calibration fixtures: semantic, noisy, malformed, and
-login HTML. Plan item 9 adds a committed offline corpus with canonical expected Document IR for
-HTML, direct PDF, Hacker News, Reddit, and YouTube transcript conversion. It also carries seeded
-HTML/PDF/URL cargo-fuzz targets and a bounded performance report. The remaining corpus expansion
-will cover:
+Four minimized synthetic calibration fixtures cover semantic, noisy, malformed, and login HTML. The
+committed offline corpus holds canonical expected Document IR for HTML, direct PDF, Hacker News,
+Reddit, and YouTube transcript conversion. The repository also carries seeded HTML, PDF, and URL
+cargo-fuzz targets and a bounded performance report. The remaining corpus expansion will cover:
 
-- static and malformed HTML;
 - JavaScript applications;
 - paywalls and consent walls;
 - Russian, English, and French content;
 - code-heavy articles and tables;
 - long reads;
-- PDFs;
 - deleted and error pages;
 - anti-bot responses.
 
-The legacy and Rust pipelines will run in shadow mode. Evaluation compares completeness, boilerplate, p50/p95 latency, network requests, browser launches, downloaded bytes, CPU time, memory, and failure classification. Cutover proceeds by source class rather than waiting for universal support.
+The legacy comparison is the offline `shadow-report`; no live traffic runs through both pipelines. A wider evaluation would also compare boilerplate, latency, network requests, browser launches, downloaded bytes, CPU time, and memory. Cutover proceeds by source class rather than waiting for universal support.
 
 ## Security invariants
 
@@ -373,8 +373,8 @@ reporting, and offline legacy shadow comparison are implemented.
 `ratatoskr-workspace` pins this repository as the `repos/extractor` gitlink, lists it in
 `workspace.toml` and `workspace.lock`, and runs its harness checks over it: the port allocation, the
 byte-equal copies of the NATS stanzas in `deploy/nats/identity*.conf`, the JetStream durables, and
-the Edge upstreams. The native cross-service smoke of changeset XR-021 has not run against this
-snapshot yet. The extractor remains independently buildable and testable, including corpus
+the Edge upstreams. The native cross-service smoke of changeset XR-021 passed in its round 5; the
+changeset record in `ratatoskr-workspace` names the commits it ran against. The extractor remains independently buildable and testable, including corpus
 benchmarks that do not require the full system.
 
 ## Project status

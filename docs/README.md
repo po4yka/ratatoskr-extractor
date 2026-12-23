@@ -7,6 +7,7 @@
 - `DATA_MODEL.md` — `extractor` schema and immutable artifacts.
 - `THREAT_MODEL.md` — network, parser, browser, resource, and content threats.
 - `TESTING.md` — corpus, property, fuzz, integration, and benchmark strategy.
+- `ENGINEERING_RULES.md` — detailed rules per subsystem that `AGENTS.md` points to.
 - `IMPLEMENTATION_PLAN.md` — staged vertical slices and cutover criteria.
 - `adr/README.md` — decision process.
 

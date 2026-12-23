@@ -11,7 +11,8 @@
 - [x] Resolve provider link posts through one ordinary retrieval pass and fall back once on typed provider response-content failures.
 - [x] Add isolated browser worker and strict escalation policy.
 - [x] Build golden corpus, fuzzing, and performance reports.
-- [x] Run legacy shadow comparison and cut over source classes independently.
+- [x] Run the offline legacy shadow comparison and report a cutover verdict per source class. The
+  cutover itself needs the owner's approval and a separate change.
 
 Items 1 through 3 deliberately contain no Document IR, database, command bus, inbox, or outbox.
 Item 4 starts Document IR, item 5 selects deterministic HTML candidates, and item 6 adds persistence

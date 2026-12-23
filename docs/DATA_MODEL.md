@@ -5,18 +5,22 @@
 Implemented records:
 
 - `sources`: owner, original/normalized/canonical URL, host, classification.
-- `fetches`: status, headers subset, redirects, hashes, sizes, cache validators, timings.
-- `artifacts`: raw body, rendered DOM, PDF, IR, diagnostics blob references.
-- `extraction_runs`: versions, policy, lifecycle, operation/correlation, accepted candidate.
-- `candidates`: extractor version, metrics, score, reasons, artifact relation.
+- `fetches`: final URL, status, media type, sizes, attempts, cache outcome and validators, time.
+- `artifacts`: `BlobRef` fields of the raw source, Document IR, diagnostics and archived media.
+- `extraction_runs`: versions, policy, lifecycle, operation/correlation, and the blob claim of a blob
+  capture.
+- `candidates`: extractor version, metrics, score, reasons, artifact relation, and the one selected
+  marker of a run.
+- `provider_resolutions`: the ordered provider, link-post, fallback and render-policy steps of a run.
+- `media_archives`: accounting and expiry of archived YouTube media.
+- `render_budgets`: the number of render commands published per UTC day.
 - `outbox_events`, `inbox_events`.
 
-`candidates` is the persistence shape for item 5; item 4 does not create scores. Host-strategy
-learning remains planned.
+Host-strategy learning remains planned and has no table.
 
 ## Constraints
 
-Owner scope is mandatory. Content-addressed blobs are immutable. Run identity includes source/content/policy/algorithm versions. No raw body is stored directly in relational rows. Cross-schema writes/foreign keys are forbidden.
+Owner scope is mandatory. Content-addressed blobs are immutable. A run records its policy, normalizer and parser versions. No raw body is stored directly in relational rows. Cross-schema writes/foreign keys are forbidden.
 
 Retention separates raw artifacts, derived IR, diagnostics, failed staging, and privacy deletion.
 During development, schema changes edit `schema.sql` in place and disposable databases apply it.

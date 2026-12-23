@@ -59,13 +59,15 @@ time out. The worker loop is serial, which keeps this safe today.
 
 ## Internal boundaries
 
-- `Fetcher`: one safe HTTP transaction sequence with limits and conditional cache.
-- `SourceAdapter`: provider-native or format-specific conversion (Hacker News, Reddit,
-  YouTube transcripts, direct PDF).
-- `ArticleExtractor`: candidate from one parsed document.
-- `QualityEvaluator`: deterministic score/reasons/threshold.
-- `BrowserRenderer`: isolated final DOM/network evidence, not interpretation.
-- `BlobStore`: content-addressed put/get/verify.
+- `SafeFetcher` (`crates/safe-fetch`): one safe HTTP transaction sequence with limits and conditional
+  cache.
+- Source adapters (`crates/providers`, `crates/youtube`, `crates/pdf`): provider-native or
+  format-specific conversion (Hacker News, Reddit, YouTube transcripts, direct PDF).
+- Candidates and evaluator (`crates/document-ir`): candidates from one parsed document, and a
+  deterministic score with reasons and a threshold.
+- `RenderExecutor` (`services/browser-worker`): isolated final DOM/network evidence, not
+  interpretation.
+- `BlobStore` (`crates/blob-store`): content-addressed put/get/verify.
 
 ## Rules
 

@@ -8,7 +8,8 @@
 - HTML/PDF fuzzing and malformed fixtures.
 - Browser isolation, blocked resources, cancellation, memory/time limits, and no profile leakage.
 - Current-schema application, outbox/inbox replay, BlobStore verification, and duplicate commands.
-- Golden corpus for static, malformed, multilingual, code/table-heavy, SPA, paywall, PDF, and error pages.
+- Golden corpus. It covers HTML, direct PDF, Hacker News, Reddit and YouTube transcripts today;
+  multilingual, code/table-heavy, SPA, paywall and error pages remain to be added.
 
 ## Regression gates
 
