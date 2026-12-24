@@ -5,7 +5,9 @@
 
 use std::borrow::Cow;
 
-use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFINED};
+use encoding_rs::{
+    Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1251, WINDOWS_1252, X_USER_DEFINED,
+};
 
 /// Bytes searched for a `<meta>` declaration. The standard asks authors to put it in the first 1024
 /// bytes, but browsers also obey a later one in the head, after inline styles for example.
@@ -33,7 +35,8 @@ pub fn declared_charset(content_type: &str) -> Option<&'static str> {
 ///
 /// The first of these that exists decides: a byte order mark, `transport_charset`, a `<meta>`
 /// declaration in the head, and last the fallback. The fallback is UTF-8 when the bytes have at
-/// least as many well-formed multi-byte characters as damaged sequences, otherwise windows-1252.
+/// least as many well-formed multi-byte characters as damaged sequences, otherwise windows-1251 when
+/// the bytes read as Cyrillic words, otherwise windows-1252.
 /// A sequence that the chosen encoding cannot read becomes U+FFFD, and no input is an error.
 #[must_use]
 pub fn decode_html<'a>(bytes: &'a [u8], transport_charset: Option<&str>) -> Cow<'a, str> {
@@ -58,9 +61,30 @@ fn fallback_encoding(bytes: &[u8]) -> &'static Encoding {
     }
     if characters >= damaged {
         UTF_8
+    } else if reads_as_cyrillic(bytes) {
+        WINDOWS_1251
     } else {
         WINDOWS_1252
     }
+}
+
+/// Whether bytes that are not UTF-8 are words of windows-1251 rather than of windows-1252.
+///
+/// Both encodings have their letters from 0xC0 on. In a Western language such a letter stands
+/// between ASCII letters, while a Cyrillic word has only such letters. So most of them must be in
+/// runs of three or more, and most must be in the half that windows-1251 uses for small letters.
+fn reads_as_cyrillic(bytes: &[u8]) -> bool {
+    let mut letters = 0_usize;
+    let mut small = 0_usize;
+    let mut in_words = 0_usize;
+    for run in bytes.split(|byte| *byte < 0xC0) {
+        letters += run.len();
+        small += run.iter().filter(|byte| **byte >= 0xE0).count();
+        if run.len() >= 3 {
+            in_words += run.len();
+        }
+    }
+    in_words * 2 > letters && small * 2 > letters
 }
 
 /// Finds the first usable `<meta>` declaration before the body.

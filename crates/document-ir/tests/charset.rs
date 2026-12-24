@@ -134,6 +134,29 @@ fn a_meta_element_that_claims_utf_16_means_utf_8() {
 }
 
 #[test]
+fn an_undeclared_page_in_windows_1251_is_readable() {
+    for html in [
+        format!("<title>Вести</title><p>{TEXT}, и Ёж в этом уверен.</p>"),
+        "<p>The town is called Калуга in Russian.</p>".to_owned(),
+    ] {
+        assert_eq!(undeclared(&html, WINDOWS_1251), html);
+    }
+}
+
+#[test]
+fn an_undeclared_western_page_stays_windows_1252() {
+    for html in [
+        "<p>Une armée créée à Noël, où l’été dure…</p>",
+        "<p>Größe, Übermut, Straße, «Ærøskøbing», smörgåsbord, mañana, coração, não</p>",
+        // Letters without words around them, as in a table of characters or a line of them.
+        "<p>ÀÁÂÃÄÅ ÈÉÊË ÌÍÎÏ</p><p>ÄÄÄÄÄÄÄÄÄÄÄÄ</p>",
+        "<p>© 2004 – 20 €</p>",
+    ] {
+        assert_eq!(undeclared(html, WINDOWS_1252), html);
+    }
+}
+
+#[test]
 fn an_undeclared_page_is_utf_8_when_its_bytes_say_so_and_windows_1252_otherwise() {
     let html = format!("<p>{TEXT}</p>");
     assert_eq!(undeclared(&html, UTF_8), html);
