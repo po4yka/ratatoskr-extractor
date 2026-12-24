@@ -1,6 +1,6 @@
 use ratatoskr_document_contracts::DocumentBlock;
 
-use crate::dom::{Element, HtmlDom};
+use crate::dom::{Edge, Element, HtmlDom};
 use crate::{block, block_text_len, normalized_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,58 @@ pub(crate) fn extract(dom: &HtmlDom) -> [Candidate; 3] {
     [semantic(dom), readability(dom), density(dom)]
 }
 
+/// How many times the strategies read the nodes of `dom`, all together and at most.
+///
+/// Each container is a candidate, so a node is read once for each container around it. Inside one
+/// container, page chrome and links are read again to measure them, and headings, paragraphs and
+/// tables are read for each element of these kinds around the node.
+pub(crate) fn reads(dom: &HtmlDom) -> usize {
+    let mut around = [0_usize; 4];
+    let mut reads = 0_usize;
+    for edge in dom.edges() {
+        match edge {
+            Edge::Open(name) => {
+                for (count, holds) in around.iter_mut().zip(reader(name)) {
+                    *count += usize::from(holds);
+                }
+                let [containers, chrome, blocks, links] = around;
+                let once = (chrome + 1).saturating_mul(blocks + 1);
+                reads = reads.saturating_add(containers.saturating_mul(once + links));
+            }
+            Edge::Close(name) => {
+                for (count, holds) in around.iter_mut().zip(reader(name)) {
+                    *count -= usize::from(holds);
+                }
+            }
+        }
+    }
+    reads
+}
+
+/// Whether an element is a container, page chrome, read as one block, or a link.
+fn reader(name: &str) -> [bool; 4] {
+    [
+        is_container(name),
+        is_chrome(name),
+        matches!(
+            name,
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "table"
+        ),
+        name == "a",
+    ]
+}
+
+fn is_container(name: &str) -> bool {
+    matches!(
+        name,
+        "article" | "main" | "section" | "div" | "body" | "html"
+    )
+}
+
+fn is_chrome(name: &str) -> bool {
+    matches!(name, "aside" | "footer" | "form" | "header" | "nav")
+}
+
 fn semantic(dom: &HtmlDom) -> Candidate {
     let root = ["article", "main"].into_iter().find_map(|name| {
         dom.elements()
@@ -60,12 +112,7 @@ fn best_container(
     score: impl Fn(usize, usize) -> usize,
 ) -> Candidate {
     dom.elements()
-        .filter(|element| {
-            matches!(
-                element.name(),
-                "article" | "main" | "section" | "div" | "body" | "html"
-            )
-        })
+        .filter(|element| is_container(element.name()))
         .map(|element| {
             let candidate = candidate(strategy, element);
             let text = candidate
@@ -98,12 +145,7 @@ fn candidate(strategy: Strategy, root: Element<'_>) -> Candidate {
             .sum(),
         boilerplate_characters: root
             .elements()
-            .filter(|element| {
-                matches!(
-                    element.name(),
-                    "aside" | "footer" | "form" | "header" | "nav"
-                )
-            })
+            .filter(|element| is_chrome(element.name()))
             .flat_map(blocks)
             .map(|block| block_text_len(&block))
             .sum(),

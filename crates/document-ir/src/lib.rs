@@ -5,6 +5,7 @@
 mod candidate;
 mod charset;
 mod dom;
+mod parse;
 
 use ratatoskr_document_contracts::{
     Document, DocumentAddress, DocumentBlock, DocumentProvenance, ExtractionStrategy, LanguageTag,
@@ -14,9 +15,14 @@ use ratatoskr_identifiers::{
 };
 use sha2::{Digest as _, Sha256};
 
-use crate::dom::{Element, HtmlDom};
+use crate::dom::Element;
 
 pub use crate::charset::{declared_charset, decode_html};
+
+/// Reads of a node by the strategies allowed for each allowed node.
+const READS_PER_NODE: usize = 40;
+/// Nodes allowed in one text field of a provider.
+const FRAGMENT_NODES: usize = 10_000;
 
 /// Fixed-point components recorded for one quality decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,8 +168,10 @@ pub fn from_html(
     if source.len() > limits.max_input_bytes {
         return Err(DocumentIrError::ResourceLimit);
     }
-    let dom =
-        HtmlDom::parse(&source, limits.max_dom_nodes).ok_or(DocumentIrError::ResourceLimit)?;
+    let dom = parse::parse(&source, limits.max_dom_nodes).ok_or(DocumentIrError::ResourceLimit)?;
+    if candidate::reads(&dom) > limits.max_dom_nodes.saturating_mul(READS_PER_NODE) {
+        return Err(DocumentIrError::ResourceLimit);
+    }
     let mut title = None;
     let mut language = None;
 
@@ -489,11 +497,10 @@ fn block_text_len(block: &DocumentBlock) -> usize {
 ///
 /// Legacy provider text fields (Hacker News item bodies) carry inline tags and character
 /// entities; the shared HTML DOM parses them once and only text nodes survive. Returns `None`
-/// when nothing textual remains.
+/// when nothing textual remains, or when the markup is over the limits of a small page.
 #[must_use]
 pub fn plain_text_fragment(html: &str) -> Option<String> {
-    // The adapter limits the provider payload that this fragment is a part of.
-    let dom = HtmlDom::parse(html, usize::MAX)?;
+    let dom = parse::parse(html, FRAGMENT_NODES)?;
     let body = dom.elements().find(|element| element.name() == "body")?;
     let text = body
         .text()

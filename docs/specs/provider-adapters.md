@@ -17,7 +17,7 @@ Tests: `crates/providers/tests/mapping.rs`, `services/extractor/tests/provider_r
 
 ## Conversion
 
-- The strategies are `hacker_news_item` and `reddit_post`. The title is a level 1 heading, then the post text, then comments in API order. Hacker News comments include their replies; Reddit replies below a comment are not read.
+- The strategies are `hacker_news_item` and `reddit_post`. The title is a level 1 heading, then the post text, then comments in API order. Hacker News comments include their replies; Reddit replies below a comment are not read. The HTML of one Hacker News text is parsed within the limits of a page of 10000 nodes, and a text above them is left out.
 - Unknown fields are ignored. A required field that is missing (the id and title of an item, the post and its title in a listing) is a schema failure.
 - Limits: `providers.max_input_bytes` 8 MiB and `providers.max_blocks` 2000. A payload above a limit fails the run as `parse` before a document is built.
 - The same payload always gives the same blocks, digest and candidate decision. Provenance names the strategy and the raw JSON artifact.
