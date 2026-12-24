@@ -46,8 +46,8 @@ pub(super) async fn insert_fetch(
     sqlx::query(
         "insert into extractor.fetches
              (fetch_id, run_id, final_url, http_status, media_type, wire_bytes, decoded_bytes,
-              attempts, cache_outcome, etag, last_modified, fetched_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+              attempts, cache_outcome, etag, last_modified, declared_charset, fetched_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                  transaction_timestamp())",
     )
     .bind(uuid::Uuid::now_v7())
@@ -61,6 +61,7 @@ pub(super) async fn insert_fetch(
     .bind(fetch.cache_outcome)
     .bind(fetch.etag)
     .bind(fetch.last_modified)
+    .bind(fetch.declared_charset)
     .execute(&mut **transaction)
     .await?;
     Ok(())

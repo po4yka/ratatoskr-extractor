@@ -69,6 +69,8 @@ pub struct CompletedFetch<'a> {
     pub http_status: u16,
     /// Effective stored media type.
     pub media_type: &'a str,
+    /// Encoding that the `Content-Type` header named, by its Encoding Standard name.
+    pub declared_charset: Option<&'a str>,
     /// Encoded bytes observed.
     pub wire_bytes: u64,
     /// Decoded bytes stored.

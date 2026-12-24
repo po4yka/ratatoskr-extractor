@@ -20,6 +20,7 @@ async fn fact_rows_are_owner_scoped_and_candidate_upserts_stay_unique()
         final_url: "https://example.com/article",
         http_status: 200,
         media_type: "text/html",
+        declared_charset: None,
         wire_bytes: 17,
         decoded_bytes: 23,
         attempts: 1,

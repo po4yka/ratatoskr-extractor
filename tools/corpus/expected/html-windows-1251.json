@@ -1,0 +1,69 @@
+{
+  "document_id": "72ac46d9-c874-8823-8d64-f350f2e63cff",
+  "source_address": "https://corpus.example/html-windows-1251",
+  "content_digest": {
+    "algorithm": "sha256",
+    "hex": "623b508aca4aa58695bf1490c4c4ba23b3794c1edcd371393869539d2aef1e7f"
+  },
+  "title": "Почта воронов",
+  "language": "ru",
+  "blocks": [
+    {
+      "kind": "heading",
+      "block_id": "c4dd7108-8d46-8379-b8bf-9365d8956667",
+      "level": 1,
+      "text": "Почта воронов"
+    },
+    {
+      "kind": "paragraph",
+      "block_id": "257872ef-726f-82d4-956d-8bd1fa637461",
+      "text": "Каждое утро два ворона облетают город и собирают короткие заметки, а вечером возвращаются и пересказывают их без единой ошибки."
+    },
+    {
+      "kind": "paragraph",
+      "block_id": "2e89ddc9-b73a-8f54-9a27-65dfaa5fdccd",
+      "text": "Эта страница написана для проверки: её байты лежат в старой кодировке, поэтому неверное чтение сразу превращает текст в шум."
+    }
+  ],
+  "provenance": [
+    {
+      "block_index": 0,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 486
+      }
+    },
+    {
+      "block_index": 1,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 486
+      }
+    },
+    {
+      "block_index": 2,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 486
+      }
+    }
+  ]
+}

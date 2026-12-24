@@ -4,7 +4,7 @@ The offline evidence that protects extraction output and resource use. None of i
 
 ## Golden corpus
 
-- `tools/corpus` holds licensed or synthetic inputs and their expected Document IR as canonical JSON. The cases are `html-semantic`, `pdf-direct`, `hacker-news`, `reddit` and `youtube-transcript`; together they cover every block kind.
+- `tools/corpus` holds licensed or synthetic inputs and their expected Document IR as canonical JSON. The cases are `html-semantic`, `html-windows-1251`, `pdf-direct`, `hacker-news`, `reddit` and `youtube-transcript`; together they cover every block kind.
 - Verification only reads. When an output differs it fails with the case name, the expected and the actual document, and rewrites nothing. The same inputs always give the same bytes.
 - `corpus-bless <case>` is the only way to regenerate an expectation. It rewrites that one case and leaves an ordinary diff for review.
 

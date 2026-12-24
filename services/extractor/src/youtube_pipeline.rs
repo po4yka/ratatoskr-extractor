@@ -3,7 +3,7 @@
 
 use extractor_blob_store::BlobStore;
 use extractor_core::{ParserConfig, YoutubeConfig};
-use extractor_document_ir::{CandidateDecision, evaluate_plain_text};
+use extractor_document_ir::{CandidateDecision, decode_html, evaluate_plain_text};
 use extractor_eventing::{
     complete_document, fail_run, record_fetch, reject_quality, store_document_ir,
 };
@@ -14,7 +14,7 @@ use extractor_youtube::{
 };
 use ratatoskr_document_contracts::DocumentAddress;
 
-use crate::pipeline::{ProcessError, completed_fetch, fetch_retryable};
+use crate::pipeline::{ProcessError, completed_fetch, fetch_retryable, transport_charset};
 use crate::provider_continuation::fallback_to_generic_html;
 use crate::youtube_media::{ArchivalOutcome, MediaArchiver, YtDlpDownloader};
 
@@ -144,15 +144,11 @@ async fn complete_youtube_flow(
     };
     let parse_started = std::time::Instant::now();
     let meta = {
-        // The page moves into the blocking task; non-UTF-8 bytes degrade lossily.
-        let payload = match String::from_utf8(bytes) {
-            Ok(text) => text,
-            Err(lost) => String::from_utf8_lossy(lost.as_bytes()).into_owned(),
-        };
+        let charset = transport_charset(&fetched);
         tokio::task::spawn_blocking(move || {
             // Copy the budgets into the blocking closure; spawn_blocking requires 'static.
             let limits = limits;
-            extract_player_response(&payload, &limits)
+            extract_player_response(&decode_html(&bytes, charset), &limits)
         })
         .await?
     };

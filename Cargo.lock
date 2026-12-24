@@ -2654,6 +2654,7 @@ name = "ratatoskr-extractor-document-ir"
 version = "0.1.0"
 dependencies = [
  "ego-tree",
+ "encoding_rs",
  "html5ever",
  "ratatoskr-document-contracts",
  "ratatoskr-identifiers",

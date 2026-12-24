@@ -54,6 +54,7 @@ fn assert_case(case: &Case) -> Result<(), Box<dyn std::error::Error>> {
             owner: UserId::parse("018f0000-0000-7000-8000-000000000100")?,
             source_address: DocumentAddress::parse("https://example.com/corpus")?,
             source_blob: blob_ref(case.html.len())?,
+            transport_charset: None,
             bytes: case.html,
         },
         ParseLimits {
