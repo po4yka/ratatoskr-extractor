@@ -68,6 +68,7 @@ async fn assert_readable(classification: &str) -> Result<(), Box<dyn std::error:
         &config.render,
         &config.youtube,
         &bus,
+        &extractor_service::MemoryBudget::unlimited(),
         &run,
     ))
     .await?;

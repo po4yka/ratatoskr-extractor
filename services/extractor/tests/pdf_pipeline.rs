@@ -545,6 +545,7 @@ async fn process_pdf_run(
         &config.render,
         &config.youtube,
         bus,
+        &extractor_service::MemoryBudget::unlimited(),
         run,
     )
     .await?;

@@ -120,6 +120,7 @@ impl Fixture {
             &config.render,
             &config.youtube,
             &bus,
+            &extractor_service::MemoryBudget::unlimited(),
             run,
         ))
         .await?;

@@ -14,6 +14,10 @@ RATATOSKR__BUS__DURABLE_NAME=ratatoskr_extractor_capture
 RATATOSKR__PARSER__MAX_INPUT_BYTES=52428800
 RATATOSKR__PARSER__MAX_DOM_NODES=250000
 RATATOSKR__FETCH__PER_HOST_MIN_INTERVAL_MS=500
+# Runs in progress, at most fetch.per_host_concurrency (default 8), and the memory their parsers may
+# use together. Keep the budget below MemoryHigh of the unit (768M).
+RATATOSKR__WORKER__MAX_PARALLEL_RUNS=4
+RATATOSKR__WORKER__MEMORY_BUDGET_BYTES=536870912
 # Browser escalation stays off until explicitly enabled; when on, the host
 # allowlist (exact names, empty means unrestricted) and the daily ceiling bound it.
 RATATOSKR__RENDER__ENABLED=false

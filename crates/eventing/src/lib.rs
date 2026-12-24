@@ -15,7 +15,7 @@ pub const EVENTS_STREAM: &str = "ratatoskr_events";
 pub const COMMAND_STREAM: &str = "ratatoskr_commands";
 
 pub use capture::{
-    CaptureCommand, CaptureSource, claim_queued_run, consume_capture, decode_capture,
+    CaptureCommand, CaptureSource, claim_queued_run, consume_capture, decode_capture, renew_lease,
 };
 pub use completion::{
     complete_blob_document, complete_document, fail_run, record_fetch, reject_blob_quality,

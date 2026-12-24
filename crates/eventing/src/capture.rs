@@ -200,6 +200,31 @@ pub async fn claim_queued_run(
         .transpose()
 }
 
+/// Extends the lease of a run that is still in progress. Returns `false` when `claimed_by` no
+/// longer holds it, for example because the run has ended.
+///
+/// # Errors
+///
+/// Returns [`ConsumeError`] when `PostgreSQL` cannot extend the lease.
+pub async fn renew_lease(
+    pool: &PgPool,
+    run_id: uuid::Uuid,
+    claimed_by: &str,
+    lease_seconds: i32,
+) -> Result<bool, ConsumeError> {
+    let renewed = sqlx::query(
+        "update extractor.extraction_runs
+            set claimed_until = clock_timestamp() + make_interval(secs => $3)
+          where run_id = $1 and status = 'running' and claimed_by = $2",
+    )
+    .bind(run_id)
+    .bind(claimed_by)
+    .bind(lease_seconds.clamp(1, 3_600))
+    .execute(pool)
+    .await?;
+    Ok(renewed.rows_affected() == 1)
+}
+
 /// One claimed row: run, owner, source address, classification and the optional blob columns.
 type ClaimedRow = (
     uuid::Uuid,

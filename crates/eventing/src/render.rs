@@ -1,7 +1,10 @@
 //! Extractor-side render requests to the browser worker.
 
+use std::sync::Arc;
+
 use async_nats::jetstream;
 use futures_util::StreamExt as _;
+use tokio::sync::Mutex;
 
 use crate::{ConsumeError, topology};
 use render_job::{
@@ -13,19 +16,25 @@ const RENDER_FETCH_BATCH: usize = 32;
 const RENDER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// A `JetStream` handle together with whether this process may create the topology it uses.
+///
+/// Clones share one slot: at most one render of a process is in flight. All requests read their
+/// answers from one durable without acknowledgement, so a second request in flight could consume
+/// the answer of the first.
 #[derive(Debug, Clone)]
 pub struct RenderBus {
     context: jetstream::Context,
     provision_topology: bool,
+    slot: Arc<Mutex<()>>,
 }
 
 impl RenderBus {
     /// Wraps `context`; `provision_topology` is true only for an unauthenticated development broker.
     #[must_use]
-    pub const fn new(context: jetstream::Context, provision_topology: bool) -> Self {
+    pub fn new(context: jetstream::Context, provision_topology: bool) -> Self {
         Self {
             context,
             provision_topology,
+            slot: Arc::new(Mutex::new(())),
         }
     }
 }
@@ -111,7 +120,8 @@ where
     RenderRequestError::Transport(Box::new(error))
 }
 
-/// Publishes one render command and awaits its completion or failure event.
+/// Publishes one render command and awaits its completion or failure event, after any other
+/// request of the same process has ended.
 ///
 /// # Errors
 ///
@@ -121,6 +131,8 @@ pub async fn request_render(
     bus: &RenderBus,
     command: &RenderCommand,
 ) -> Result<RenderOutcome, RenderRequestError> {
+    // Taken before the publish, so the budget of a waiting request starts with its own render.
+    let _slot = bus.slot.lock().await;
     let context = &bus.context;
     let payload = serde_json::to_vec(command).map_err(infrastructure)?;
     let acknowledgement = context

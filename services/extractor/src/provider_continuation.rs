@@ -10,6 +10,7 @@ use extractor_eventing::{
 use extractor_safe_fetch::{FetchRequest, SafeFetcher};
 use ratatoskr_document_contracts::DocumentAddress;
 
+use crate::memory::RunMemory;
 use crate::pipeline::{ProcessError, completed_fetch, fetch_retryable, transport_charset};
 
 /// Resolves one link-post run through its canonical external article URL.
@@ -18,6 +19,7 @@ use crate::pipeline::{ProcessError, completed_fetch, fetch_retryable, transport_
 /// article is fetched through the ordinary bounded path, parsed by the shared HTML parser, and
 /// completed under the provider candidate decisions with their strategy name kept.
 #[allow(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "each bounded failure arm records its own resolution step before the terminal call"
 )]
@@ -26,6 +28,7 @@ pub(crate) async fn resolve_external_article(
     pool: &sqlx::PgPool,
     store: &BlobStore,
     retriever: &SafeFetcher,
+    memory: &RunMemory,
     run: &extractor_eventing::QueuedRun,
     extraction: extractor_providers::ProviderExtraction,
     target: &str,
@@ -37,6 +40,7 @@ pub(crate) async fn resolve_external_article(
         failure_class: None,
         resolved_url: None,
     }];
+    memory.release().await;
     let fetched = match retriever.fetch(FetchRequest::new(target)).await {
         Ok(fetched) => fetched,
         Err(error) => {
@@ -96,7 +100,7 @@ pub(crate) async fn resolve_external_article(
     let article_fetch = completed_fetch(&fetched);
     // The article fetch row and its raw-source artifact are persisted atomically by
     // `complete_document` below; recording them here as well would double-insert both.
-    let bytes = tokio::fs::read(source_path).await?;
+    let bytes = memory.read_text(&source_path).await?;
     let address = DocumentAddress::parse(fetched.final_url.as_str())
         .map_err(|_| ProcessError::DocumentIdentity)?;
     let raw = fetched.artifact.clone();
@@ -172,6 +176,7 @@ pub(crate) async fn fallback_to_generic_html(
     pool: &sqlx::PgPool,
     store: &BlobStore,
     retriever: &SafeFetcher,
+    memory: &RunMemory,
     run: &extractor_eventing::QueuedRun,
     provider_class: &'static str,
 ) -> Result<(), ProcessError> {
@@ -182,6 +187,7 @@ pub(crate) async fn fallback_to_generic_html(
         failure_class: Some(provider_class),
         resolved_url: None,
     }];
+    memory.release().await;
     let fetched = match retriever.fetch(FetchRequest::new(&run.url)).await {
         Ok(fetched) => fetched,
         Err(error) => {
@@ -233,7 +239,7 @@ pub(crate) async fn fallback_to_generic_html(
     let fallback_fetch = completed_fetch(&fetched);
     // The fallback fetch row and its raw-source artifact persist atomically with the terminal
     // outcome below; recording them separately would double-insert both rows.
-    let bytes = tokio::fs::read(source_path).await?;
+    let bytes = memory.read_text(&source_path).await?;
     let address = DocumentAddress::parse(fetched.final_url.as_str())
         .map_err(|_| ProcessError::DocumentIdentity)?;
     let raw = fetched.artifact.clone();

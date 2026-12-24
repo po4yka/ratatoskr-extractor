@@ -18,9 +18,10 @@ How the extractor process is configured, observed and stopped. The operator sees
 | `bus` | `url` `nats://127.0.0.1:4222` without credentials in it, `poll_interval_ms` 100, `outbox_batch_size` 32 (1 to 1000), `worker_lease_seconds` 60 (1 to 3600, more than the total fetch timeout) |
 | `parser` | 50 MiB of input, 250000 DOM nodes |
 | `providers` | 8 MiB of input, 2000 blocks |
+| `worker` | `max_parallel_runs` 4 (1 to `fetch.per_host_concurrency`), `memory_budget_bytes` 512 MiB (64 MiB to 64 GiB) |
 | `shutdown.grace_seconds` | 25 |
 
-The limits of one subject are in its own file: `safe-fetch.md`, `pdf-extraction.md`, `render-pipeline.md`, `youtube-transcripts.md`, `bus-identity.md`, `outbox-failure-classes.md`.
+The limits of one subject are in its own file: `event-pipeline.md`, `safe-fetch.md`, `pdf-extraction.md`, `render-pipeline.md`, `youtube-transcripts.md`, `bus-identity.md`, `outbox-failure-classes.md`.
 
 Tests: `crates/core/tests/config.rs`, `services/extractor/tests/boot.rs`.
 
@@ -50,8 +51,8 @@ Configuration, URL, policy, DNS, transport, timeout, resource-limit, cache and a
 1. The process becomes not ready.
 2. It admits no new work.
 3. Admitted work may finish within `shutdown.grace_seconds`.
-4. The remaining work is cancelled, and every owned task is joined before exit.
+4. The remaining work is cancelled, and every owned task is joined before exit. A cancelled run keeps its lease and is claimed again when the lease ends.
 
-When one of the background loops stops by itself, the process ends with an error so that its supervisor restarts it.
+When one of the background loops stops by itself, the process ends with an error so that its supervisor restarts it. When one run fails for an infrastructure reason, the worker loop claims nothing more, gives the other runs the same grace period, and then stops in this way.
 
 Tests: `services/extractor/tests/shutdown.rs`.

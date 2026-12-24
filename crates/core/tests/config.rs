@@ -124,7 +124,7 @@ fn rendering_is_off_by_default_and_budgets_parse() -> Result<(), Box<dyn std::er
     Ok(())
 }
 
-fn render_violation_report(
+fn violation_report(
     overrides: &[(&str, serde_json::Value)],
 ) -> Result<String, Box<dyn std::error::Error>> {
     let mut figment = Figment::from(Serialized::defaults(ExtractorConfig::built_in(Path::new(
@@ -138,7 +138,7 @@ fn render_violation_report(
         figment = figment.merge((*key, value.clone()));
     }
     match load_from(&figment) {
-        Ok(_) => Err("render configuration must be rejected".into()),
+        Ok(_) => Err("the configuration must be rejected".into()),
         Err(error @ ConfigError::Invalid(_)) => Ok(error.report()),
         Err(error) => Err(Box::new(error)),
     }
@@ -206,7 +206,7 @@ fn render_policy_fields_validate_and_default_safe() -> Result<(), Box<dyn std::e
             "must be greater than zero",
         ),
     ] {
-        let report = render_violation_report(&overrides)?;
+        let report = violation_report(&overrides)?;
         assert!(report.contains(key), "report must name {key}:\n{report}");
         assert!(
             report.contains(rule),
@@ -494,5 +494,26 @@ fn admin_default_is_the_allocated_operator_port() -> Result<(), Box<dyn std::err
             .any(|line| line == "RATATOSKR__ADMIN__BIND=127.0.0.1:9088"),
         "the shipped example must bind the allocated operator port"
     );
+    Ok(())
+}
+
+#[test]
+fn parallel_runs_are_bounded_by_default_and_by_validation() -> Result<(), Box<dyn std::error::Error>>
+{
+    let config = ExtractorConfig::built_in(Path::new("/var/lib/ratatoskr-extractor/blobs"));
+    assert_eq!(config.worker.max_parallel_runs, 4);
+    assert_eq!(config.worker.memory_budget_bytes, 512 * 1_024 * 1_024);
+
+    let runs = "must be between 1 and fetch.per_host_concurrency";
+    let memory = "must be between 64 MiB and 64 GiB";
+    for (key, value, rule) in [
+        ("worker.max_parallel_runs", 0_u64, runs),
+        ("worker.max_parallel_runs", 9, runs),
+        ("worker.memory_budget_bytes", 0, memory),
+        ("worker.memory_budget_bytes", u64::MAX / 2, memory),
+    ] {
+        let report = violation_report(&[(key, json!(value))])?;
+        assert!(report.contains(key) && report.contains(rule), "{report}");
+    }
     Ok(())
 }

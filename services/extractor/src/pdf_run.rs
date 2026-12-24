@@ -13,6 +13,7 @@ use ratatoskr_document_contracts::DocumentAddress;
 use ratatoskr_identifiers::BlobRef;
 
 use crate::ProcessError;
+use crate::memory::RunMemory;
 use crate::pipeline::completed_fetch;
 
 /// Completes one run whose verified bytes are a PDF document.
@@ -20,6 +21,7 @@ pub(crate) async fn complete_pdf(
     pool: &sqlx::PgPool,
     store: &BlobStore,
     pdf: &PdfConfig,
+    memory: &RunMemory,
     run: &extractor_eventing::QueuedRun,
     fetched: FetchResult,
 ) -> Result<(), ProcessError> {
@@ -32,7 +34,7 @@ pub(crate) async fn complete_pdf(
             return Ok(());
         }
     };
-    let bytes = bytes::Bytes::from(tokio::fs::read(source_path).await?);
+    let bytes = bytes::Bytes::from(memory.read_pdf(&source_path).await?);
     let address = DocumentAddress::parse(fetched.final_url.as_str())
         .map_err(|_| ProcessError::DocumentIdentity)?;
     let raw = fetched.artifact.clone();
@@ -55,6 +57,7 @@ pub(crate) async fn complete_blob_pdf(
     store: &BlobStore,
     telegram: &BlobStore,
     pdf: &PdfConfig,
+    memory: &RunMemory,
     run: &extractor_eventing::QueuedRun,
     blob: &BlobRef,
 ) -> Result<(), ProcessError> {
@@ -72,7 +75,7 @@ pub(crate) async fn complete_blob_pdf(
         tracing::info!(run_id = %run.run_id, "peer PDF exceeds the input limit");
         return fail_blob_run(pool, run, "parse").await;
     }
-    let bytes = match tokio::fs::read(&peer_path).await {
+    let bytes = match memory.read_pdf(&peer_path).await {
         Ok(bytes) => bytes::Bytes::from(bytes),
         Err(error) => {
             tracing::warn!(run_id = %run.run_id, error = %error, "peer blob could not be read");

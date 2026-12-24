@@ -53,7 +53,7 @@ The transcript flow is never repeated by itself after one of these.
 ## Media archive
 
 - Archiving is off by default, and while it is off no download process ever starts. When it is on, it runs only after the document is committed, and no archive failure changes the successful run.
-- A video that already has an unexpired archive is skipped.
+- A process archives one item at a time. A video that already has an unexpired archive is skipped, also when two runs of it are in progress.
 - `yt-dlp` runs with an empty environment, fixed arguments and no playlist. It is killed at the timeout (900 s) and limited to a height of 1080.
 - One item may have 2 GiB. The size is checked after the download and again while the file is copied into the store; an oversized item leaves no artifact and no row.
 - All unexpired archives together may have 8 GiB, a limit not below the item limit. An exhausted total skips the download. The total is checked again under a database lock when the item is recorded. An item that this check refuses gets no row, but its bytes stay in the store.

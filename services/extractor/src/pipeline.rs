@@ -12,6 +12,7 @@ use extractor_eventing::{
 };
 
 use crate::escalation::{self, EscalationDecision};
+use crate::memory::{MemoryBudget, RunMemory};
 use crate::provider_continuation::{
     fallback_to_generic_html, points_back_to_source, resolve_external_article,
 };
@@ -87,12 +88,15 @@ pub async fn process_run(
     render: &RenderConfig,
     youtube: &YoutubeConfig,
     bus: &RenderBus,
+    memory: &MemoryBudget,
     run: &extractor_eventing::QueuedRun,
 ) -> Result<(), ProcessError> {
+    // Every path below reserves memory here before it reads stored bytes to parse them.
+    let memory = &memory.for_run();
     // A blob capture reads peer-owned bytes and never touches the network, so it branches before
     // any URL classification.
     if let Some(blob) = &run.blob {
-        return complete_blob_pdf(pool, store, telegram, pdf, run, blob).await;
+        return complete_blob_pdf(pool, store, telegram, pdf, memory, run, blob).await;
     }
     // Provider routing happens before any fetch so a mapped provider run performs exactly one
     // network operation against its native representation; unmappable URLs fall through to the
@@ -107,18 +111,29 @@ pub async fn process_run(
         && let Some(address) = provider_request(route, &run.url)?
     {
         return complete_provider(
-            pool, store, providers, retriever, parser, route, address, run,
+            pool, store, providers, retriever, parser, memory, route, address, run,
         )
         .await;
     }
     if run.classification == "youtube" {
         return match resolve_identity(&run.url) {
             Ok(identity) => {
-                complete_youtube(pool, store, youtube, parser, retriever, run, &identity).await
+                complete_youtube(
+                    pool, store, youtube, parser, retriever, memory, run, &identity,
+                )
+                .await
             }
             Err(_) => {
-                fallback_to_generic_html(parser, pool, store, retriever, run, "youtube_no_video_id")
-                    .await
+                fallback_to_generic_html(
+                    parser,
+                    pool,
+                    store,
+                    retriever,
+                    memory,
+                    run,
+                    "youtube_no_video_id",
+                )
+                .await
             }
         };
     }
@@ -132,8 +147,8 @@ pub async fn process_run(
         }
     };
     match fetched.media_type.as_str() {
-        "text/html" => complete_html(pool, store, parser, render, bus, run, fetched).await,
-        "application/pdf" => complete_pdf(pool, store, pdf, run, fetched).await,
+        "text/html" => complete_html(pool, store, parser, render, bus, memory, run, fetched).await,
+        "application/pdf" => complete_pdf(pool, store, pdf, memory, run, fetched).await,
         _ => {
             fail_run(pool, run.run_id, "unsupported_media", false, &[]).await?;
             metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "failed").increment(1);
@@ -142,12 +157,18 @@ pub async fn process_run(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one function owns the parse, the escalation decision and the terminal transitions"
+)]
 async fn complete_html(
     pool: &sqlx::PgPool,
     store: &BlobStore,
     parser: &ParserConfig,
     render: &RenderConfig,
     bus: &RenderBus,
+    memory: &RunMemory,
     run: &extractor_eventing::QueuedRun,
     fetched: FetchResult,
 ) -> Result<(), ProcessError> {
@@ -160,7 +181,7 @@ async fn complete_html(
             return Ok(());
         }
     };
-    let bytes = tokio::fs::read(source_path).await?;
+    let bytes = memory.read_text(&source_path).await?;
     let raw_html = bytes.clone();
     let address = DocumentAddress::parse(fetched.final_url.as_str())
         .map_err(|_| ProcessError::DocumentIdentity)?;
@@ -204,10 +225,13 @@ async fn complete_html(
                 config: render,
                 budget_remaining: true,
             });
+            drop(raw_html);
             match decision {
                 EscalationDecision::Escalate => {
-                    match spend_budget_and_escalate(pool, store, parser, render, bus, run, &fetched)
-                        .await?
+                    match spend_budget_and_escalate(
+                        pool, store, parser, render, bus, memory, run, &fetched,
+                    )
+                    .await?
                     {
                         EscalationStep::Completed => return Ok(()),
                         EscalationStep::WorkerTerminal => {}
@@ -271,6 +295,7 @@ async fn complete_provider(
     providers: &ProvidersConfig,
     retriever: &SafeFetcher,
     parser: &ParserConfig,
+    memory: &RunMemory,
     route: SourceRoute,
     address: DocumentAddress,
     run: &extractor_eventing::QueuedRun,
@@ -291,8 +316,16 @@ async fn complete_provider(
         // past it into the generic HTML attempt below.
         let provider_fetch = completed_fetch(&fetched);
         record_fetch(pool, run.run_id, &provider_fetch).await?;
-        return fallback_to_generic_html(parser, pool, store, retriever, run, "provider_response")
-            .await;
+        return fallback_to_generic_html(
+            parser,
+            pool,
+            store,
+            retriever,
+            memory,
+            run,
+            "provider_response",
+        )
+        .await;
     }
     let source_path = match store.verify(&fetched.artifact).await {
         Ok(path) => path,
@@ -303,7 +336,7 @@ async fn complete_provider(
             return Ok(());
         }
     };
-    let bytes = tokio::fs::read(source_path).await?;
+    let bytes = memory.read_text(&source_path).await?;
     let payload_address = DocumentAddress::parse(fetched.final_url.as_str())
         .map_err(|_| ProcessError::DocumentIdentity)?;
     let raw = fetched.artifact.clone();
@@ -363,6 +396,7 @@ async fn complete_provider(
                 pool,
                 store,
                 retriever,
+                memory,
                 run,
                 "provider_schema",
             )
@@ -378,8 +412,10 @@ async fn complete_provider(
     if let Some(target) = external_target.as_deref() {
         let provider_fetch = completed_fetch(&fetched);
         record_fetch(pool, run.run_id, &provider_fetch).await?;
-        return resolve_external_article(parser, pool, store, retriever, run, extraction, target)
-            .await;
+        return resolve_external_article(
+            parser, pool, store, retriever, memory, run, extraction, target,
+        )
+        .await;
     }
     let ir_blob = store_document_ir(store, &extraction.document).await?;
     let fetch = completed_fetch(&fetched);
@@ -422,8 +458,9 @@ pub async fn complete_provider_for_test(
     run: &extractor_eventing::QueuedRun,
 ) -> Result<(), ProcessError> {
     let address = DocumentAddress::parse(address).map_err(|_| ProcessError::DocumentIdentity)?;
+    let memory = MemoryBudget::unlimited().for_run();
     complete_provider(
-        pool, store, providers, retriever, parser, route, address, run,
+        pool, store, providers, retriever, parser, &memory, route, address, run,
     )
     .await
 }
@@ -489,19 +526,24 @@ enum EscalationStep {
 
 /// Consumes one durable daily slot (the authoritative budget check) and, when
 /// admitted, renders once and completes the run from the rendered DOM.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the pipeline owns one handle for each process resource and finite budget"
+)]
 async fn spend_budget_and_escalate(
     pool: &sqlx::PgPool,
     store: &BlobStore,
     parser: &ParserConfig,
     render: &RenderConfig,
     bus: &RenderBus,
+    memory: &RunMemory,
     run: &extractor_eventing::QueuedRun,
     fetched: &FetchResult,
 ) -> Result<EscalationStep, ProcessError> {
     match extractor_eventing::consume_render_budget(pool, render.max_escalations_per_day).await? {
         extractor_eventing::RenderBudget::Consumed { .. } => {
             if let Some(extraction) =
-                escalate_to_render(pool, render, bus, parser, run, fetched).await?
+                escalate_to_render(pool, render, bus, parser, memory, run, fetched).await?
             {
                 complete_escalated(pool, store, run, fetched, &extraction).await?;
                 return Ok(EscalationStep::Completed);
@@ -576,6 +618,7 @@ async fn escalate_to_render(
     render: &RenderConfig,
     bus: &RenderBus,
     parser: &ParserConfig,
+    memory: &RunMemory,
     run: &extractor_eventing::QueuedRun,
     fetched: &FetchResult,
 ) -> Result<Option<HtmlExtraction>, ProcessError> {
@@ -592,13 +635,15 @@ async fn escalate_to_render(
             max_dom_bytes: render.max_dom_bytes,
         },
     };
+    // The browser needs seconds; other runs can parse meanwhile.
+    memory.release().await;
     match extractor_eventing::request_render(bus, &command).await {
         Ok(RenderOutcome::Completed(completed)) => {
             let worker_store = BlobStore::new(&render.worker_blobs_root)
                 .with_owner("ratatoskr-browser-worker")
                 .map_err(ProcessError::Blob)?;
             let path = worker_store.verify(&completed.dom).await?;
-            let rendered = tokio::fs::read(path).await?;
+            let rendered = memory.read_text(&path).await?;
             let address = DocumentAddress::parse(&completed.final_url)
                 .map_err(|_| ProcessError::DocumentIdentity)?;
             let owner = run.owner;
