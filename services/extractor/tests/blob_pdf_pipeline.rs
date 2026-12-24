@@ -201,7 +201,7 @@ async fn blob_pdf_run_completes_end_to_end() -> Result<(), Box<dyn std::error::E
     let reports: i64 = sqlx::query_scalar(
         "select count(*) from extractor.outbox_events
           where subject = 'evt.platform.operation.reported.v1'
-            and payload->'payload'->>'status' = 'succeeded'",
+            and payload->'payload'->>'stage' = 'analysis'",
     )
     .fetch_one(pool)
     .await?;

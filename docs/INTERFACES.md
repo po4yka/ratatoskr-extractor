@@ -28,6 +28,12 @@ run's failure class: `content.extraction.no_text_layer` (`pdf_no_text_layer`),
 `parse`). The class names stay operator-only: they live in `extractor.extraction_runs.last_error_class`
 and the logs, never in the report.
 
+`cmd.platform.operation.cancel_requested.v1`, a `CommandEnvelope` whose producer is
+`ratatoskr-platform` and whose payload is `PlatformOperationCancelRequested` from
+`ratatoskr-operation-contracts`. The extractor receives the cancels of all operations and records each
+one. It stops only runs of the named operation that belong to the tenant of the command. See
+[Cancel](specs/event-pipeline.md#cancel).
+
 ## Outbound
 
 `evt.content.document.extracted.v1` carries `ContentDocumentExtracted`: the `document` inline, and
@@ -36,8 +42,10 @@ carries). Its envelope names `aggregate_id` `document:<document_id>`, the captur
 correlation, `command:<command_id>` as causation, and the owning tenant.
 
 The `document_id` is derived, never minted per run: `stable_document_id(owner, content_digest)` is the first 16 bytes of SHA-256 over `"ratatoskr.document.v1\0"`, the owner's UUID bytes and the lowercase hexadecimal content digest, as an RFC 9562 version 8 UUID, and the content digest covers the text blocks only. Two operations over the same bytes for the same owner share one `document_id` (each with its own event and its own operation report), a re-extraction with changed text is a new document, and the same text for another owner is another document (XR-021 CONTRACTS.md R5-02).
-`evt.platform.operation.reported.v1` carries queued, succeeded, or failed operation facts and
-extractor-owned `BlobRef` values. No local filesystem path crosses the boundary.
+`evt.platform.operation.reported.v1` carries queued, running, succeeded, partially succeeded, failed, or
+cancelled operation facts and extractor-owned `BlobRef` values. A document of a capture from
+`ratatoskr-platform` is reported as `running` with the stage `analysis`, and its fact carries
+`operation_id`: Knowledge ends that operation. See [Completion](specs/event-pipeline.md#completion). No local filesystem path crosses the boundary.
 
 `cmd.content.render.requested.v1` is the extractor-internal command to the browser worker; its
 results return on `evt.content.render.completed.v1` and `evt.content.render.failed.v1`. These three
@@ -45,7 +53,8 @@ subjects are not registered contracts.
 
 ## Bus identity
 
-The extractor holds one nkey identity that may consume `ratatoskr_extractor_capture`, read
+The extractor holds one nkey identity that may consume `ratatoskr_extractor_capture`
+and `ratatoskr_extractor_operation_cancels`, read
 `ratatoskr_extractor_render_awaits`, and publish the two facts above plus the render command. It
 creates no stream, consumer or bucket; Edge provisions them (`deploy/README.md`). Its connections reply
 on the inbox prefix `_INBOX_extractor`, and the browser worker's on `_INBOX_extractor_browser_worker`;

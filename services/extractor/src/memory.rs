@@ -30,7 +30,7 @@ pub struct MemoryBudget {
 #[derive(Debug)]
 pub struct RunMemory {
     budget: MemoryBudget,
-    held: Mutex<Option<OwnedSemaphorePermit>>,
+    held: Mutex<Option<Arc<OwnedSemaphorePermit>>>,
 }
 
 impl MemoryBudget {
@@ -75,12 +75,33 @@ impl RunMemory {
         *held = Arc::clone(&self.budget.free)
             .acquire_many_owned(units)
             .await
-            .ok();
+            .ok()
+            .map(Arc::new);
     }
 
     /// Returns what this run holds to the budget.
     pub async fn release(&self) {
         *self.held.lock().await = None;
+    }
+
+    /// Runs `parser` on a blocking thread, which also holds the memory of this run until it ends.
+    ///
+    /// A thread cannot be stopped. When the run is cancelled, its parser goes on without anyone to
+    /// read the result, and the budget must still count it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the join error of a parser that panicked.
+    pub async fn parse<T: Send + 'static>(
+        &self,
+        parser: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, tokio::task::JoinError> {
+        let held = self.held.lock().await.clone();
+        tokio::task::spawn_blocking(move || {
+            let _held = held;
+            parser()
+        })
+        .await
     }
 
     /// Reads a stored text artifact once the memory to parse it is free.

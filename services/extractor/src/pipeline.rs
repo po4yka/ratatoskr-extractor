@@ -7,7 +7,7 @@ use extractor_document_ir::{
     from_html,
 };
 use extractor_eventing::{
-    CompletedFetch, RenderBus, RenderOutcome, RenderRequestError, ResolutionStep,
+    CompletedFetch, Completion, RenderBus, RenderOutcome, RenderRequestError, ResolutionStep,
     complete_document, fail_run, record_fetch, reject_quality, store_document_ir,
 };
 
@@ -193,19 +193,20 @@ async fn complete_html(
     let owner = run.owner;
     let parse_started = std::time::Instant::now();
     let charset = transport_charset(&fetched);
-    let document = tokio::task::spawn_blocking(move || {
-        from_html(
-            HtmlDocumentInput {
-                owner,
-                source_address: address,
-                source_blob: raw,
-                transport_charset: charset,
-                bytes: &bytes,
-            },
-            limits,
-        )
-    })
-    .await?;
+    let document = memory
+        .parse(move || {
+            from_html(
+                HtmlDocumentInput {
+                    owner,
+                    source_address: address,
+                    source_blob: raw,
+                    transport_charset: charset,
+                    bytes: &bytes,
+                },
+                limits,
+            )
+        })
+        .await?;
     metrics::histogram!("ratatoskr_extractor_parse_duration_seconds")
         .record(parse_started.elapsed().as_secs_f64());
     let extraction = match document {
@@ -266,7 +267,7 @@ async fn complete_html(
         }
     };
     let ir_blob = store_document_ir(store, &extraction.document).await?;
-    complete_document(
+    let completion = complete_document(
         pool,
         run,
         &extraction.document,
@@ -276,7 +277,7 @@ async fn complete_html(
         &[],
     )
     .await?;
-    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "succeeded").increment(1);
+    count_completion(completion);
     Ok(())
 }
 
@@ -346,19 +347,20 @@ async fn complete_provider(
     };
     let owner = run.owner;
     let parse_started = std::time::Instant::now();
-    let parsed = tokio::task::spawn_blocking(move || {
-        from_provider(
-            ProviderInput {
-                owner,
-                source_address: payload_address,
-                source_blob: raw,
-                route,
-                bytes: &bytes,
-            },
-            limits,
-        )
-    })
-    .await?;
+    let parsed = memory
+        .parse(move || {
+            from_provider(
+                ProviderInput {
+                    owner,
+                    source_address: payload_address,
+                    source_blob: raw,
+                    route,
+                    bytes: &bytes,
+                },
+                limits,
+            )
+        })
+        .await?;
     metrics::histogram!("ratatoskr_extractor_parse_duration_seconds")
         .record(parse_started.elapsed().as_secs_f64());
     let extraction = match parsed {
@@ -419,7 +421,7 @@ async fn complete_provider(
     }
     let ir_blob = store_document_ir(store, &extraction.document).await?;
     let fetch = completed_fetch(&fetched);
-    complete_document(
+    let completion = complete_document(
         pool,
         run,
         &extraction.document,
@@ -429,7 +431,7 @@ async fn complete_provider(
         &[],
     )
     .await?;
-    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "succeeded").increment(1);
+    count_completion(completion);
     Ok(())
 }
 
@@ -463,6 +465,16 @@ pub async fn complete_provider_for_test(
         pool, store, providers, retriever, parser, &memory, route, address, run,
     )
     .await
+}
+
+/// Counts how a run with a document ended. A repeated completion is not another run.
+pub(crate) fn count_completion(completion: Completion) {
+    let outcome = match completion {
+        Completion::Applied => "succeeded",
+        Completion::Cancelled => "cancelled",
+        Completion::Duplicate => return,
+    };
+    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => outcome).increment(1);
 }
 
 pub(crate) fn completed_fetch(fetched: &FetchResult) -> CompletedFetch<'_> {
@@ -565,7 +577,7 @@ async fn complete_escalated(
 ) -> Result<(), ProcessError> {
     let ir_blob = store_document_ir(store, &extraction.document).await?;
     let fetch = completed_fetch(fetched);
-    complete_document(
+    let completion = complete_document(
         pool,
         run,
         &extraction.document,
@@ -575,7 +587,7 @@ async fn complete_escalated(
         &[],
     )
     .await?;
-    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "succeeded").increment(1);
+    count_completion(completion);
     Ok(())
 }
 
@@ -652,21 +664,22 @@ async fn escalate_to_render(
                 max_dom_nodes: parser.max_dom_nodes,
             };
             let parse_started = std::time::Instant::now();
-            let parsed = tokio::task::spawn_blocking(move || {
-                from_html(
-                    HtmlDocumentInput {
-                        owner,
-                        source_address: address,
-                        source_blob: completed.dom.clone(),
-                        // The worker serializes the DOM as UTF-8, and the DOM can still hold the
-                        // `<meta>` declaration of the source encoding.
-                        transport_charset: Some("UTF-8"),
-                        bytes: &rendered,
-                    },
-                    parse_limits,
-                )
-            })
-            .await?;
+            let parsed = memory
+                .parse(move || {
+                    from_html(
+                        HtmlDocumentInput {
+                            owner,
+                            source_address: address,
+                            source_blob: completed.dom.clone(),
+                            // The worker serializes the DOM as UTF-8, and the DOM can still hold the
+                            // `<meta>` declaration of the source encoding.
+                            transport_charset: Some("UTF-8"),
+                            bytes: &rendered,
+                        },
+                        parse_limits,
+                    )
+                })
+                .await?;
             metrics::histogram!("ratatoskr_extractor_parse_duration_seconds")
                 .record(parse_started.elapsed().as_secs_f64());
             match parsed {

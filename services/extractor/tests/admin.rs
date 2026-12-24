@@ -150,7 +150,7 @@ async fn readiness_follows_the_outbox_publisher() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
-/// Provisions the streams and the two fixed durables the way Edge does.
+/// Provisions the streams and the three fixed durables the way Edge does.
 async fn provision_topology(broker: &AuthorizedBroker) -> Result<(), Box<dyn std::error::Error>> {
     let administrator = NatsPublisher::connect_with_options(
         broker.url(),
@@ -171,6 +171,18 @@ async fn provision_topology(broker: &AuthorizedBroker) -> Result<(), Box<dyn std
                 ack_policy: AckPolicy::Explicit,
                 ack_wait: Duration::from_secs(30),
                 max_deliver: 12,
+                ..pull::Config::default()
+            },
+            "ratatoskr_commands",
+        )
+        .await?;
+    context
+        .create_consumer_on_stream(
+            pull::Config {
+                durable_name: Some("ratatoskr_extractor_operation_cancels".to_owned()),
+                filter_subject: "cmd.platform.operation.cancel_requested.v1".to_owned(),
+                ack_policy: AckPolicy::Explicit,
+                ack_wait: Duration::from_secs(30),
                 ..pull::Config::default()
             },
             "ratatoskr_commands",

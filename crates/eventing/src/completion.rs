@@ -11,12 +11,14 @@ use ratatoskr_identifiers::{
     BlobRef, EntityRef, EventId, Extensions, OperationId, SafeMessage, TenantRef, WireTimestamp,
 };
 use ratatoskr_operation_contracts::{
-    OperationReported, OperationResultKind, OperationResultRef, OperationStatus,
+    OperationReported, OperationResultKind, OperationResultRef, OperationStage, OperationStatus,
 };
 use sqlx::{PgPool, PgTransaction};
 
 use crate::terminal::{self, ResolutionStep};
-use crate::{CompletedFetch, Completion, ConsumeError, PRODUCER, QueuedRun, REPORT_SUBJECT};
+use crate::{
+    CompletedFetch, Completion, ConsumeError, PRODUCER, QueuedRun, REPORT_SUBJECT, cancel,
+};
 
 /// Atomically records a terminal safe failure and its operation report.
 ///
@@ -89,12 +91,22 @@ async fn enqueue_failed_report(
     failure_class: &str,
     retryable: bool,
 ) -> Result<(), ConsumeError> {
+    let (code, message) = public_failure(failure_class)?;
+    let mut error = ErrorEnvelope::new(code, message, retryable);
+    error.correlation_id = Some(EntityRef::parse(&context.correlation)?);
+    enqueue_end_report(transaction, context, OperationStatus::Failed, Some(error)).await
+}
+
+/// Reports that a run ended in `status` without a result.
+pub(crate) async fn enqueue_end_report(
+    transaction: &mut PgTransaction<'_>,
+    context: &CompletionContext,
+    status: OperationStatus,
+    error: Option<ErrorEnvelope>,
+) -> Result<(), ConsumeError> {
     let operation_id = OperationId(context.operation);
     let correlation_id = EntityRef::parse(&context.correlation)?;
     let tenant_id = TenantRef::parse(&format!("user:{}", context.owner))?;
-    let (code, message) = public_failure(failure_class)?;
-    let mut error = ErrorEnvelope::new(code, message, retryable);
-    error.correlation_id = Some(correlation_id.clone());
     let mut envelope = EventEnvelope {
         event_id: EventId::new_v7(),
         event_type: OperationReported::event_type(),
@@ -110,11 +122,11 @@ async fn enqueue_failed_report(
     };
     envelope.set_payload(&OperationReported {
         operation_id,
-        status: OperationStatus::Failed,
+        status,
         stage: None,
         progress_percent: None,
         results: Vec::new(),
-        error: Some(error),
+        error,
         warnings: Vec::new(),
         extensions: Extensions::new(),
     })?;
@@ -216,6 +228,13 @@ async fn complete(
     let raw_length =
         i64::try_from(raw_blob.length_bytes).map_err(|_| ConsumeError::InvalidArtifact)?;
     terminal::validate_candidates(candidates, 1)?;
+    // The worker looks for a cancel only now and then. The result must not hand the operation over
+    // when its cancel is already here.
+    if cancel::cancellation_requested(pool, run_id).await?
+        && cancel::cancel_run(pool, run_id).await? == Completion::Applied
+    {
+        return Ok(Completion::Cancelled);
+    }
     let mut transaction = pool.begin().await?;
     let context = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, uuid::Uuid, String)>(
         "update extractor.extraction_runs
@@ -236,7 +255,7 @@ async fn complete(
                 .await?;
         transaction.commit().await?;
         return match status.as_deref() {
-            Some("succeeded") => Ok(Completion::Duplicate),
+            Some("succeeded" | "cancelled") => Ok(Completion::Duplicate),
             _ => Err(ConsumeError::InvalidRunState),
         };
     };
@@ -470,7 +489,7 @@ pub async fn store_document_ir(
 
 type CompletionRow = (uuid::Uuid, uuid::Uuid, uuid::Uuid, String);
 
-struct CompletionContext {
+pub(crate) struct CompletionContext {
     command: uuid::Uuid,
     operation: uuid::Uuid,
     owner: uuid::Uuid,
@@ -488,12 +507,18 @@ impl From<CompletionRow> for CompletionContext {
     }
 }
 
+/// The producer whose captures end with their analysis and not with their document.
+const ANALYSIS_ISSUER: &str = "ratatoskr-platform";
 /// Warning code of a document that was extracted but is too large to publish.
 const NOT_INGESTED_CODE: &str = "content.document.not_ingested";
 const NOT_INGESTED_MESSAGE: &str =
     "The document was extracted, but it is too large to add to the library.";
 
-/// Enqueues the document fact and the terminal operation report in the completion transaction.
+/// Enqueues the document fact and the operation report in the completion transaction.
+///
+/// A capture that Platform issued goes on in the consumer of the fact: the fact names the
+/// operation, and the report says that the analysis runs. The operation of any other producer, and
+/// one whose fact is not published, ends here.
 ///
 /// The fact is enqueued only when its serialized envelope fits `max_event_bytes`. Otherwise the
 /// report alone is enqueued, as `partially_succeeded` with the not-ingested warning, so the user
@@ -511,9 +536,17 @@ async fn enqueue_completion_events(
     let tenant_id = TenantRef::parse(&format!("user:{}", context.owner))?;
     let causation_id = EntityRef::parse(&format!("command:{}", context.command))?;
 
+    let issuer: String =
+        sqlx::query_scalar("select producer from extractor.inbox_events where command_id = $1")
+            .bind(context.command)
+            .fetch_one(&mut **transaction)
+            .await?;
+    let handed_over = issuer == ANALYSIS_ISSUER;
+
     let fact = ContentDocumentExtracted {
         document: document.clone(),
         document_blob: ir_blob.clone(),
+        operation_id: handed_over.then_some(operation_id),
         extensions: Extensions::new(),
     };
     fact.validate().map_err(|_| ConsumeError::InvalidArtifact)?;
@@ -557,14 +590,18 @@ async fn enqueue_completion_events(
             extensions: Extensions::new(),
         }]
     };
+    let (status, stage) = match (ingested, handed_over) {
+        (true, true) => (
+            OperationStatus::Running,
+            Some(OperationStage::parse("analysis")?),
+        ),
+        (true, false) => (OperationStatus::Succeeded, None),
+        (false, _) => (OperationStatus::PartiallySucceeded, None),
+    };
     let report = OperationReported {
         operation_id,
-        status: if ingested {
-            OperationStatus::Succeeded
-        } else {
-            OperationStatus::PartiallySucceeded
-        },
-        stage: None,
+        status,
+        stage,
         progress_percent: None,
         results: vec![OperationResultRef {
             result_kind: OperationResultKind::parse("content.document")?,

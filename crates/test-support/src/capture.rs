@@ -119,3 +119,30 @@ pub fn sha256_hex(text: &str) -> String {
             output
         })
 }
+
+/// The bytes of a `platform.operation.cancel_requested.v1` command that `producer` sends for
+/// `operation_id` of `tenant_user`.
+///
+/// # Panics
+///
+/// Never in practice: a `serde_json::Value` always serializes.
+#[must_use]
+#[expect(clippy::expect_used, reason = "a JSON value always serializes")]
+pub fn cancel_command(
+    operation_id: uuid::Uuid,
+    tenant_user: uuid::Uuid,
+    producer: &str,
+) -> Vec<u8> {
+    let command = json!({
+        "command_id": uuid::Uuid::now_v7(),
+        "command_type": "platform.operation.cancel_requested.v1",
+        "issued_at": "2026-12-24T10:00:00Z",
+        "producer": producer,
+        "aggregate_id": format!("operation:{operation_id}"),
+        "correlation_id": format!("operation:{operation_id}"),
+        "tenant_id": format!("user:{tenant_user}"),
+        "schema_version": 1,
+        "payload": { "operation_id": operation_id },
+    });
+    serde_json::to_vec(&command).expect("a JSON value always serializes")
+}

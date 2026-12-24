@@ -11,6 +11,7 @@ What the extractor and the browser worker may do on NATS, and who creates the to
 | Durable | Filter | Settings |
 |---|---|---|
 | `ratatoskr_extractor_capture` | `cmd.content.capture.requested.v1` | explicit ack, 30 s ack wait, 12 deliveries |
+| `ratatoskr_extractor_operation_cancels` | `cmd.platform.operation.cancel_requested.v1` | explicit ack, 30 s ack wait, unlimited deliveries |
 | `ratatoskr_extractor_render_awaits` | `evt.content.render.>` | no ack, new messages only |
 | `ratatoskr_browser_worker` | `cmd.content.render.requested.v1` | explicit ack, 5 min ack wait, 12 deliveries |
 
@@ -18,7 +19,7 @@ Tests: `crates/core/tests/config.rs`, `crates/eventing/tests/authorized_bus.rs`.
 
 ## Extractor permissions
 
-- With its own identity the extractor can read its capture durable, publish the document fact and the operation report with acknowledgement, publish render commands and read render results.
+- With its own identity the extractor can read its capture and cancel durables, publish the document fact and the operation report with acknowledgement, publish render commands and read render results.
 - It cannot publish `evt.social.source.captured.v1` and cannot read another service's durable.
 - `deploy/nats/identity.conf` equals the `EXTRACTOR` stanza of the host configuration. It has no `evt.>` and no `$JS.API.>` grant.
 

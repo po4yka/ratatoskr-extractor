@@ -60,6 +60,16 @@ pub enum BlobStoreError {
     UnsupportedAlgorithm,
 }
 
+/// A file that an unfinished write owns.
+struct StagingFile(PathBuf);
+
+impl Drop for StagingFile {
+    fn drop(&mut self) {
+        // What cannot be removed here is removed by `prepare` at the next start.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 impl BlobStore {
     /// Uses `root` as the private content-addressed store.
     #[must_use]
@@ -121,26 +131,20 @@ impl BlobStore {
         tokio::fs::create_dir_all(&staging_directory).await?;
         let staging_path =
             staging_directory.join(format!("ratatoskr-extractor-{}.part", uuid::Uuid::now_v7()));
-        let mut file = tokio::fs::File::create(&staging_path).await?;
+        // Removes the staging file on every way out, also when the caller drops this future.
+        let staging = StagingFile(staging_path);
+        let mut file = tokio::fs::File::create(&staging.0).await?;
         let mut hasher = Sha256::new();
         let mut length = 0_u64;
 
         while let Some(item) = stream.next().await {
-            let Ok(chunk) = item else {
-                drop(file);
-                let _ = tokio::fs::remove_file(&staging_path).await;
-                return Err(BlobStoreError::Stream);
-            };
+            let chunk = item.map_err(|_| BlobStoreError::Stream)?;
             let chunk_length =
                 u64::try_from(chunk.len()).map_err(|_| BlobStoreError::LengthOverflow)?;
             length = length
                 .checked_add(chunk_length)
                 .ok_or(BlobStoreError::LengthOverflow)?;
-            if let Err(error) = file.write_all(&chunk).await {
-                drop(file);
-                let _ = tokio::fs::remove_file(&staging_path).await;
-                return Err(BlobStoreError::Io(error));
-            }
+            file.write_all(&chunk).await?;
             hasher.update(&chunk);
         }
         file.flush().await?;
@@ -155,17 +159,12 @@ impl BlobStore {
             .parent()
             .ok_or_else(|| std::io::Error::other("artifact target has no parent"))?;
         tokio::fs::create_dir_all(parent).await?;
-        match tokio::fs::hard_link(&staging_path, &target).await {
-            Ok(()) => tokio::fs::remove_file(&staging_path).await?,
+        match tokio::fs::hard_link(&staging.0, &target).await {
+            Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let verified = verify_file(&target, &digest_text, length).await;
-                let _ = tokio::fs::remove_file(&staging_path).await;
-                verified?;
+                verify_file(&target, &digest_text, length).await?;
             }
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&staging_path).await;
-                return Err(BlobStoreError::Io(error));
-            }
+            Err(error) => return Err(BlobStoreError::Io(error)),
         }
         Ok(BlobRef {
             owner_service: owner,

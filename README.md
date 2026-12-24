@@ -247,6 +247,7 @@ Implemented bus subjects are:
 
 ```text
 cmd.content.capture.requested.v1
+cmd.platform.operation.cancel_requested.v1
 evt.content.document.extracted.v1
 evt.platform.operation.reported.v1
 cmd.content.render.requested.v1        extractor to browser worker, internal
@@ -308,6 +309,7 @@ ratatoskr_extractor_fetch_duration_seconds
 ratatoskr_extractor_fetch_bytes_total{representation}
 ratatoskr_fetch_results_total{cache}
 ratatoskr_extractor_commands_total{outcome}
+ratatoskr_extractor_cancels_total{outcome}
 ratatoskr_extractor_outbox_publications_total{outcome}
 ratatoskr_extractor_outbox_undeliverable_total{class}
 ratatoskr_extractor_outbox_publisher_unhealthy_total{class}
