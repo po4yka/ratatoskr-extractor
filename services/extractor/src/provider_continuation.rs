@@ -111,19 +111,20 @@ pub(crate) async fn resolve_external_article(
     let owner = run.owner;
     let parse_started = std::time::Instant::now();
     let charset = transport_charset(&fetched);
-    let parsed = tokio::task::spawn_blocking(move || {
-        from_html(
-            HtmlDocumentInput {
-                owner,
-                source_address: address,
-                source_blob: raw,
-                transport_charset: charset,
-                bytes: &bytes,
-            },
-            limits,
-        )
-    })
-    .await?;
+    let parsed = memory
+        .parse(move || {
+            from_html(
+                HtmlDocumentInput {
+                    owner,
+                    source_address: address,
+                    source_blob: raw,
+                    transport_charset: charset,
+                    bytes: &bytes,
+                },
+                limits,
+            )
+        })
+        .await?;
     metrics::histogram!("ratatoskr_extractor_parse_duration_seconds")
         .record(parse_started.elapsed().as_secs_f64());
     let article = match parsed {
@@ -250,19 +251,20 @@ pub(crate) async fn fallback_to_generic_html(
     let owner = run.owner;
     let parse_started = std::time::Instant::now();
     let charset = transport_charset(&fetched);
-    let parsed = tokio::task::spawn_blocking(move || {
-        from_html(
-            HtmlDocumentInput {
-                owner,
-                source_address: address,
-                source_blob: raw,
-                transport_charset: charset,
-                bytes: &bytes,
-            },
-            limits,
-        )
-    })
-    .await?;
+    let parsed = memory
+        .parse(move || {
+            from_html(
+                HtmlDocumentInput {
+                    owner,
+                    source_address: address,
+                    source_blob: raw,
+                    transport_charset: charset,
+                    bytes: &bytes,
+                },
+                limits,
+            )
+        })
+        .await?;
     metrics::histogram!("ratatoskr_extractor_parse_duration_seconds")
         .record(parse_started.elapsed().as_secs_f64());
     let extraction = match parsed {

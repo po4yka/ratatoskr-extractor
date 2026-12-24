@@ -1,10 +1,12 @@
-//! Durable capture-command consumption.
+//! Durable command consumption: captures and operation cancels.
 
+use async_nats::jetstream::consumer::{Consumer, pull};
 use futures_util::StreamExt as _;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
-use crate::{ConsumeError, NatsPublisher, consume_capture, topology};
+use crate::topology::{self, CommandDurable};
+use crate::{ConsumeError, NatsPublisher, consume_cancel, consume_capture};
 
 /// Outcome of one joined command-consumer run.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -36,21 +38,93 @@ pub async fn run_command_consumer(
     provision_topology: bool,
     cancellation: CancellationToken,
 ) -> Result<ConsumerReport, crate::PublishError> {
-    let consumer = if provision_topology {
-        publisher.ensure_command_stream().await?;
-        publisher
-            .context()
-            .get_stream(crate::COMMAND_STREAM)
+    let durable = CommandDurable::capture(durable_name);
+    let consumer = open(publisher, &durable, provision_topology).await?;
+    run(consumer, pool, Command::Capture, cancellation).await
+}
+
+/// Consumes operation cancels until `cancellation`, in the same way as [`run_command_consumer`].
+///
+/// # Errors
+///
+/// Returns [`crate::PublishError`] when the durable is absent or different (verified mode) or when
+/// stream or durable setup fails (provisioning mode).
+pub async fn run_cancel_consumer(
+    publisher: &NatsPublisher,
+    pool: &PgPool,
+    provision_topology: bool,
+    cancellation: CancellationToken,
+) -> Result<ConsumerReport, crate::PublishError> {
+    let consumer = open(publisher, &CommandDurable::CANCEL, provision_topology).await?;
+    run(consumer, pool, Command::Cancel, cancellation).await
+}
+
+/// What the messages of one durable ask for.
+#[derive(Debug, Clone, Copy)]
+enum Command {
+    Capture,
+    Cancel,
+}
+
+impl Command {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Capture => "capture",
+            Self::Cancel => "cancel",
+        }
+    }
+
+    const fn counter(self) -> &'static str {
+        match self {
+            Self::Capture => "ratatoskr_extractor_commands_total",
+            Self::Cancel => "ratatoskr_extractor_cancels_total",
+        }
+    }
+
+    fn count(self, outcome: &'static str) {
+        metrics::counter!(self.counter(), "outcome" => outcome).increment(1);
+    }
+
+    async fn consume(
+        self,
+        pool: &PgPool,
+        subject: &str,
+        payload: &[u8],
+    ) -> Result<crate::Reception, ConsumeError> {
+        match self {
+            Self::Capture => consume_capture(pool, subject, payload).await,
+            Self::Cancel => consume_cancel(pool, subject, payload).await,
+        }
+    }
+}
+
+async fn open(
+    publisher: &NatsPublisher,
+    durable: &CommandDurable<'_>,
+    provision_topology: bool,
+) -> Result<Consumer<pull::Config>, crate::PublishError> {
+    if !provision_topology {
+        return topology::command_consumer(publisher.context(), durable)
             .await
-            .map_err(crate::PublishError::new)?
-            .get_or_create_consumer(durable_name, topology::capture_config(durable_name))
-            .await
-            .map_err(crate::PublishError::new)?
-    } else {
-        topology::capture_consumer(publisher.context(), durable_name)
-            .await
-            .map_err(crate::PublishError::new)?
-    };
+            .map_err(crate::PublishError::new);
+    }
+    publisher.ensure_command_stream().await?;
+    publisher
+        .context()
+        .get_stream(crate::COMMAND_STREAM)
+        .await
+        .map_err(crate::PublishError::new)?
+        .get_or_create_consumer(durable.name, durable.config())
+        .await
+        .map_err(crate::PublishError::new)
+}
+
+async fn run(
+    consumer: Consumer<pull::Config>,
+    pool: &PgPool,
+    command: Command,
+    cancellation: CancellationToken,
+) -> Result<ConsumerReport, crate::PublishError> {
     let mut messages = consumer
         .messages()
         .await
@@ -67,42 +141,38 @@ pub async fn run_command_consumer(
             Ok(message) => message,
             Err(error) => {
                 report.failed += 1;
-                tracing::warn!(error = %error, "capture command delivery failed");
+                tracing::warn!(command = command.name(), error = %error, "command delivery failed");
                 continue;
             }
         };
         let subject = message.subject.to_string();
-        match consume_capture(pool, &subject, &message.payload).await {
+        match command.consume(pool, &subject, &message.payload).await {
             Ok(crate::Reception::Applied) => {
                 report.applied += 1;
-                count("applied");
+                command.count("applied");
             }
             Ok(crate::Reception::Duplicate) => {
                 report.duplicates += 1;
-                count("duplicate");
+                command.count("duplicate");
             }
             Err(error) if should_redeliver(&error) => {
                 report.failed += 1;
-                count("failed");
-                tracing::warn!(error = %error, "capture command persistence failed");
+                command.count("failed");
+                tracing::warn!(command = command.name(), error = %error, "command persistence failed");
                 continue;
             }
             Err(error) => {
                 report.malformed += 1;
-                count("rejected");
-                tracing::warn!(error = %error, "capture command was rejected");
+                command.count("rejected");
+                tracing::warn!(command = command.name(), error = %error, "command was rejected");
             }
         }
         if let Err(error) = message.ack().await {
             report.failed += 1;
-            tracing::warn!(error = %error, "capture command acknowledgement failed");
+            tracing::warn!(command = command.name(), error = %error, "command acknowledgement failed");
         }
     }
     Ok(report)
-}
-
-fn count(outcome: &'static str) {
-    metrics::counter!("ratatoskr_extractor_commands_total", "outcome" => outcome).increment(1);
 }
 
 const fn should_redeliver(error: &ConsumeError) -> bool {

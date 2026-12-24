@@ -3,7 +3,7 @@
 use bytes::Bytes;
 use extractor_blob_store::BlobStore;
 use extractor_test_support::TemporaryBlobRoot;
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 use ratatoskr_identifiers::DigestAlgorithm;
 
 #[tokio::test]
@@ -74,6 +74,25 @@ async fn duplicate_bytes_reuse_one_verified_artifact() -> Result<(), Box<dyn std
         .await;
     assert!(collision.is_err());
     assert_eq!(tokio::fs::read(target).await?, b"different bytes");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_abandoned_write_leaves_no_staging_file() -> Result<(), Box<dyn std::error::Error>> {
+    let root = TemporaryBlobRoot::create().await?;
+    let store = BlobStore::new(root.path());
+    let endless = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"part"))])
+        .chain(stream::pending());
+    let abandoned = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        store.store("text/html", Box::pin(endless)),
+    )
+    .await;
+    assert!(abandoned.is_err());
+    assert_eq!(
+        directory_entry_count(&root.path().join("staging")).await?,
+        0
+    );
     Ok(())
 }
 

@@ -60,8 +60,8 @@ create table extractor.extraction_runs (
     blob_owner          text,
     blob_media_type     text,
     blob_length_bytes   bigint,
-    constraint extraction_run_status_is_known check (status in ('queued', 'running', 'succeeded', 'failed')),
-    constraint extraction_run_times_match_status check ((started_at is not null) = (status in ('running', 'succeeded', 'failed')) and (completed_at is not null) = (status in ('succeeded', 'failed'))),
+    constraint extraction_run_status_is_known check (status in ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
+    constraint extraction_run_times_match_status check ((status = 'cancelled' or (started_at is not null) = (status in ('running', 'succeeded', 'failed'))) and (completed_at is not null) = (status in ('succeeded', 'failed', 'cancelled'))),
     constraint extraction_run_error_is_safe check (last_error_class is null or length(last_error_class) between 1 and 64),
     constraint extraction_run_claim_is_whole check ((claimed_until is null) = (claimed_by is null)),
     constraint extraction_run_claimed_by_is_bounded check (claimed_by is null or length(claimed_by) between 1 and 64),
@@ -71,6 +71,19 @@ create table extractor.extraction_runs (
 );
 
 create index extraction_runs_queued_idx on extractor.extraction_runs (queued_at) where status in ('queued', 'running');
+
+create index extraction_runs_operation_idx on extractor.extraction_runs (operation_id);
+
+-- No reference to a run: a cancel can arrive before the capture command of its operation, and most
+-- cancels are for operations of other services.
+create table extractor.operation_cancels (
+    operation_id  uuid        not null,
+    owner_id      uuid        not null,
+    received_at   timestamptz not null,
+    primary key (operation_id, owner_id)
+);
+
+comment on table extractor.operation_cancels is 'Requested cancels of the last eight days, also of operations that this service does not run.';
 
 create table extractor.fetches (
     fetch_id             uuid        primary key,

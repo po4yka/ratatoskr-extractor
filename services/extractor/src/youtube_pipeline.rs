@@ -151,12 +151,13 @@ async fn complete_youtube_flow(
     let parse_started = std::time::Instant::now();
     let meta = {
         let charset = transport_charset(&fetched);
-        tokio::task::spawn_blocking(move || {
-            // Copy the budgets into the blocking closure; spawn_blocking requires 'static.
-            let limits = limits;
-            extract_player_response(&decode_html(&bytes, charset), &limits)
-        })
-        .await?
+        memory
+            .parse(move || {
+                // Copy the budgets into the blocking closure; spawn_blocking requires 'static.
+                let limits = limits;
+                extract_player_response(&decode_html(&bytes, charset), &limits)
+            })
+            .await?
     };
     metrics::histogram!("ratatoskr_extractor_parse_duration_seconds")
         .record(parse_started.elapsed().as_secs_f64());

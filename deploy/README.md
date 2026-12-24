@@ -58,7 +58,7 @@ sudo systemctl show ratatoskr-extractor -p MemoryHigh -p MemoryMax -p CPUQuotaPe
 
 Readiness requires the extractor-owned PostgreSQL schema, a connected JetStream client, and the two
 fixed durables Edge provisions (see "Bus identity"). The process consumes
-`cmd.content.capture.requested.v1`, publishes `evt.content.document.extracted.v1` and
+`cmd.content.capture.requested.v1` and `cmd.platform.operation.cancel_requested.v1`, publishes `evt.content.document.extracted.v1` and
 `evt.platform.operation.reported.v1`, and publishes `cmd.content.render.requested.v1` when browser
 escalation is enabled. Raw and Document IR bytes remain under the private blob root; PostgreSQL and
 NATS carry `BlobRef` values only.
@@ -83,8 +83,8 @@ deploy the services of one snapshot together.
 
 Start order on a fresh broker: reload NATS with the new authorization, start `ratatoskr-edge`, then
 start the extractor and the browser worker. Edge creates the `ratatoskr_commands` and
-`ratatoskr_events` streams, the `ratatoskr_extractor_capture` and `ratatoskr_browser_worker` command
-durables, the `ratatoskr_extractor_render_awaits` event durable and the
+`ratatoskr_events` streams, the `ratatoskr_extractor_capture`, `ratatoskr_extractor_operation_cancels`
+and `ratatoskr_browser_worker` command durables, the `ratatoskr_extractor_render_awaits` event durable and the
 `browser_worker_completions` bucket. Until Edge has done so, the extractor refuses to become ready
 and exits with a message naming the missing durable ("start ratatoskr-edge first"), and systemd
 restarts it. `RATATOSKR__BUS__PROVISION_TOPOLOGY=true` (and `BROWSER_PROVISION_TOPOLOGY=true` for the

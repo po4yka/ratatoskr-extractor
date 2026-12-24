@@ -12,12 +12,12 @@ use std::time::Duration;
 use async_nats::jetstream::consumer::{AckPolicy, DeliverPolicy, pull};
 use async_nats::jetstream::{self, Context};
 use extractor_eventing::{
-    NatsPublisher, Publisher, RenderBus, RenderOutcome, request_render, run_command_consumer,
-    run_outbox_once, verify_bus_topology,
+    NatsPublisher, Publisher, RenderBus, RenderOutcome, request_render, run_cancel_consumer,
+    run_command_consumer, run_outbox_once, verify_bus_topology,
 };
 use extractor_persistence::test_support::TestDatabase;
 use extractor_test_support::broker::{AuthorizedBroker, TestIdentity};
-use extractor_test_support::capture::CaptureCommandJson;
+use extractor_test_support::capture::{CaptureCommandJson, cancel_command};
 use futures_util::StreamExt as _;
 use ratatoskr_identifiers::{
     BlobOwner, BlobRef, ContentDigest, DigestAlgorithm, DigestHex, MediaType,
@@ -34,6 +34,8 @@ const COMMANDS: &str = "ratatoskr_commands";
 const EVENTS: &str = "ratatoskr_events";
 const CAPTURE_DURABLE: &str = "ratatoskr_extractor_capture";
 const CAPTURE_SUBJECT: &str = "cmd.content.capture.requested.v1";
+const CANCEL_DURABLE: &str = "ratatoskr_extractor_operation_cancels";
+const CANCEL_SUBJECT: &str = "cmd.platform.operation.cancel_requested.v1";
 const RENDER_AWAITS_DURABLE: &str = "ratatoskr_extractor_render_awaits";
 const FOREIGN_DURABLE: &str = "ratatoskr_x_browser_capture";
 
@@ -75,6 +77,7 @@ impl Harness {
         let admin = administrator.context().clone();
         if durables {
             create_capture_durable(&admin, Duration::from_secs(30)).await?;
+            create_cancel_durable(&admin, -1).await?;
             admin
                 .create_consumer_on_stream(
                     pull::Config {
@@ -107,6 +110,15 @@ impl Harness {
         })
     }
 
+    async fn admin_client(&self) -> Result<async_nats::Client, Box<dyn std::error::Error>> {
+        Ok(async_nats::ConnectOptions::with_user_and_password(
+            AuthorizedBroker::ADMIN_USER.to_owned(),
+            self.broker.admin_password().to_owned(),
+        )
+        .connect(self.broker.url())
+        .await?)
+    }
+
     async fn extractor(&self) -> Result<NatsPublisher, Box<dyn std::error::Error>> {
         Ok(NatsPublisher::connect_with_nkey(self.broker.url(), &self.seed).await?)
     }
@@ -129,6 +141,91 @@ async fn create_capture_durable(
             COMMANDS,
         )
         .await?;
+    Ok(())
+}
+
+async fn create_cancel_durable(
+    admin: &Context,
+    max_deliver: i64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    admin
+        .create_consumer_on_stream(
+            pull::Config {
+                durable_name: Some(CANCEL_DURABLE.to_owned()),
+                filter_subject: CANCEL_SUBJECT.to_owned(),
+                ack_policy: AckPolicy::Explicit,
+                ack_wait: Duration::from_secs(30),
+                max_deliver,
+                ..pull::Config::default()
+            },
+            COMMANDS,
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_extractor_identity_reads_and_acknowledges_cancels()
+-> Result<(), Box<dyn std::error::Error>> {
+    let harness = Harness::start(true).await?;
+    let database = TestDatabase::create().await?;
+    let pool = database.database.pool();
+    let valid = cancel_command(
+        uuid::Uuid::now_v7(),
+        uuid::Uuid::now_v7(),
+        "ratatoskr-platform",
+    );
+    // A command that can never be applied must not be delivered for ever.
+    for payload in [b"{}".to_vec(), valid] {
+        harness
+            .admin
+            .publish(CANCEL_SUBJECT, payload.into())
+            .await?
+            .await?;
+    }
+
+    let publisher = harness.extractor().await?;
+    verify_bus_topology(&publisher, CAPTURE_DURABLE).await?;
+    let cancellation = CancellationToken::new();
+    let consumer = tokio::spawn({
+        let (publisher, pool) = (publisher.clone(), pool.clone());
+        let cancellation = cancellation.clone();
+        async move { run_cancel_consumer(&publisher, &pool, false, cancellation).await }
+    });
+    wait_for(|| async {
+        sqlx::query_scalar::<_, i64>("select count(*) from extractor.operation_cancels")
+            .fetch_one(pool)
+            .await
+            .is_ok_and(|recorded| recorded == 1)
+    })
+    .await?;
+    cancellation.cancel();
+    let report = consumer.await??;
+    assert_eq!((report.applied, report.malformed), (1, 1));
+    let mut durable = harness
+        .admin
+        .get_consumer_from_stream::<pull::Config, _, _>(CANCEL_DURABLE, COMMANDS)
+        .await?;
+    assert_eq!(durable.info().await?.num_ack_pending, 0);
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_durable_that_gives_up_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let harness = Harness::start(true).await?;
+    harness
+        .admin
+        .delete_consumer_from_stream(CANCEL_DURABLE, COMMANDS)
+        .await?;
+    create_cancel_durable(&harness.admin, 12).await?;
+    let publisher = harness.extractor().await?;
+    let message = verify_bus_topology(&publisher, CAPTURE_DURABLE)
+        .await
+        .err()
+        .ok_or("a different durable must fail verification")?
+        .to_string();
+    assert!(message.contains(CANCEL_DURABLE), "{message}");
     Ok(())
 }
 
@@ -270,12 +367,7 @@ async fn a_render_request_is_awaited_through_the_fixed_durable()
     let render_id = uuid::Uuid::now_v7();
 
     // The stub plays the browser worker: it answers the one request with a completion.
-    let admin_client = async_nats::ConnectOptions::with_user_and_password(
-        AuthorizedBroker::ADMIN_USER.to_owned(),
-        harness.broker.admin_password().to_owned(),
-    )
-    .connect(harness.broker.url())
-    .await?;
+    let admin_client = harness.admin_client().await?;
     let mut requests = admin_client.subscribe(RENDER_REQUESTED_SUBJECT).await?;
     // The broker must register the subscription before the extractor connection publishes, or it
     // routes the request to nobody. `flush` only drains this client's write buffer. The broker
@@ -341,6 +433,39 @@ async fn one_process_has_one_render_in_flight() -> Result<(), Box<dyn std::error
     for run in runs {
         assert!(matches!(run.await??, RenderOutcome::Completed(_)));
     }
+    Ok(())
+}
+
+/// A cancelled run stops waiting, but the browser still renders its page.
+#[tokio::test]
+async fn an_abandoned_render_keeps_the_slot_until_its_answer()
+-> Result<(), Box<dyn std::error::Error>> {
+    let harness = Harness::start(true).await?;
+    let publisher = harness.extractor().await?;
+    let admin_client = harness.admin_client().await?;
+    let mut requests = admin_client.subscribe(RENDER_REQUESTED_SUBJECT).await?;
+    jetstream::new(admin_client.clone()).query_account().await?;
+    let bus = RenderBus::new(publisher.context().clone(), false);
+    let request = || {
+        let bus = bus.clone();
+        let command = render_command(uuid::Uuid::now_v7());
+        tokio::spawn(async move { request_render(&bus, &command).await })
+    };
+
+    let abandoned = request();
+    let first = requests.next().await.ok_or("no render request arrived")?;
+    abandoned.abort();
+    assert!(abandoned.await.is_err());
+    let next = request();
+    let early = tokio::time::timeout(Duration::from_millis(500), requests.next()).await;
+    assert!(early.is_err(), "the browser is still busy with the first");
+
+    complete_render(&harness.admin, &serde_json::from_slice(&first.payload)?).await?;
+    let second = tokio::time::timeout(Duration::from_secs(10), requests.next())
+        .await?
+        .ok_or("the second render request never arrived")?;
+    complete_render(&harness.admin, &serde_json::from_slice(&second.payload)?).await?;
+    assert!(matches!(next.await??, RenderOutcome::Completed(_)));
     Ok(())
 }
 

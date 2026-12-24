@@ -89,12 +89,22 @@ async fn enqueue_failed_report(
     failure_class: &str,
     retryable: bool,
 ) -> Result<(), ConsumeError> {
+    let (code, message) = public_failure(failure_class)?;
+    let mut error = ErrorEnvelope::new(code, message, retryable);
+    error.correlation_id = Some(EntityRef::parse(&context.correlation)?);
+    enqueue_end_report(transaction, context, OperationStatus::Failed, Some(error)).await
+}
+
+/// Reports that a run ended in `status` without a result.
+pub(crate) async fn enqueue_end_report(
+    transaction: &mut PgTransaction<'_>,
+    context: &CompletionContext,
+    status: OperationStatus,
+    error: Option<ErrorEnvelope>,
+) -> Result<(), ConsumeError> {
     let operation_id = OperationId(context.operation);
     let correlation_id = EntityRef::parse(&context.correlation)?;
     let tenant_id = TenantRef::parse(&format!("user:{}", context.owner))?;
-    let (code, message) = public_failure(failure_class)?;
-    let mut error = ErrorEnvelope::new(code, message, retryable);
-    error.correlation_id = Some(correlation_id.clone());
     let mut envelope = EventEnvelope {
         event_id: EventId::new_v7(),
         event_type: OperationReported::event_type(),
@@ -110,11 +120,11 @@ async fn enqueue_failed_report(
     };
     envelope.set_payload(&OperationReported {
         operation_id,
-        status: OperationStatus::Failed,
+        status,
         stage: None,
         progress_percent: None,
         results: Vec::new(),
-        error: Some(error),
+        error,
         warnings: Vec::new(),
         extensions: Extensions::new(),
     })?;
@@ -470,7 +480,7 @@ pub async fn store_document_ir(
 
 type CompletionRow = (uuid::Uuid, uuid::Uuid, uuid::Uuid, String);
 
-struct CompletionContext {
+pub(crate) struct CompletionContext {
     command: uuid::Uuid,
     operation: uuid::Uuid,
     owner: uuid::Uuid,
@@ -514,6 +524,8 @@ async fn enqueue_completion_events(
     let fact = ContentDocumentExtracted {
         document: document.clone(),
         document_blob: ir_blob.clone(),
+        // The report below ends the operation, so no consumer has to.
+        operation_id: None,
         extensions: Extensions::new(),
     };
     fact.validate().map_err(|_| ConsumeError::InvalidArtifact)?;

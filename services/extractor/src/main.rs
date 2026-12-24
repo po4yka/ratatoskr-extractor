@@ -8,8 +8,8 @@ use std::time::Duration;
 use extractor_blob_store::BlobStore;
 use extractor_core::ExtractorConfig;
 use extractor_eventing::{
-    NatsPublisher, OutboxHealth, RenderBus, run_command_consumer, run_outbox_once,
-    verify_bus_topology,
+    NatsPublisher, OutboxHealth, RenderBus, run_cancel_consumer, run_command_consumer,
+    run_outbox_once, verify_bus_topology,
 };
 use extractor_persistence::Database;
 use extractor_safe_fetch::SafeFetcher;
@@ -151,7 +151,7 @@ async fn run_initialized(
     }
 }
 
-/// Spawns the four long-lived loops: command consumer, outbox, dependency probe, and worker.
+/// Spawns the five long-lived loops: command consumer, cancel consumer, outbox, dependency probe, and worker.
 #[allow(
     clippy::too_many_arguments,
     reason = "one handle per process resource, mirroring run_initialized's ownership split"
@@ -183,6 +183,16 @@ fn spawn_background_loops(
                 cancellation,
             )
             .await?;
+            Ok::<_, ProcessError>(())
+        }
+    });
+    tasks.spawn({
+        let publisher = publisher.clone();
+        let pool = database.pool().clone();
+        let provision_topology = config.bus.provision_topology;
+        let cancellation = background_cancel.child_token();
+        async move {
+            run_cancel_consumer(&publisher, &pool, provision_topology, cancellation).await?;
             Ok::<_, ProcessError>(())
         }
     });

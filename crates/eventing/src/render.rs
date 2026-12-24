@@ -123,6 +123,10 @@ where
 /// Publishes one render command and awaits its completion or failure event, after any other
 /// request of the same process has ended.
 ///
+/// A caller that stops waiting, such as a cancelled run, does not stop the browser. The request
+/// then keeps the slot until its answer or its deadline, so the next render starts with an idle
+/// browser.
+///
 /// # Errors
 ///
 /// Returns [`RenderRequestError`] on transport failure or when the budget elapses before a
@@ -132,7 +136,20 @@ pub async fn request_render(
     command: &RenderCommand,
 ) -> Result<RenderOutcome, RenderRequestError> {
     // Taken before the publish, so the budget of a waiting request starts with its own render.
-    let _slot = bus.slot.lock().await;
+    let slot = Arc::clone(&bus.slot).lock_owned().await;
+    let (bus, command) = (bus.clone(), command.clone());
+    tokio::spawn(async move {
+        let _slot = slot;
+        exchange(&bus, &command).await
+    })
+    .await
+    .map_err(infrastructure)?
+}
+
+async fn exchange(
+    bus: &RenderBus,
+    command: &RenderCommand,
+) -> Result<RenderOutcome, RenderRequestError> {
     let context = &bus.context;
     let payload = serde_json::to_vec(command).map_err(infrastructure)?;
     let acknowledgement = context

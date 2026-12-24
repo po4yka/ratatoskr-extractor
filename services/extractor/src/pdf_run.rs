@@ -44,7 +44,7 @@ pub(crate) async fn complete_pdf(
         bytes,
         fetched: Some(&fetched),
     };
-    finish_pdf(pool, store, pdf, run, input).await
+    finish_pdf(pool, store, memory, pdf, run, input).await
 }
 
 /// Completes one run whose PDF bytes another service stored.
@@ -100,7 +100,7 @@ pub(crate) async fn complete_blob_pdf(
         bytes,
         fetched: None,
     };
-    finish_pdf(pool, store, pdf, run, input).await
+    finish_pdf(pool, store, memory, pdf, run, input).await
 }
 
 /// Maps a peer-store refusal to the stable failure class recorded on the run.
@@ -169,6 +169,7 @@ async fn reject_no_text_layer(
 async fn finish_pdf(
     pool: &sqlx::PgPool,
     store: &BlobStore,
+    memory: &RunMemory,
     pdf: &PdfConfig,
     run: &extractor_eventing::QueuedRun,
     input: PdfRunInput<'_>,
@@ -189,18 +190,19 @@ async fn finish_pdf(
     let parse_started = std::time::Instant::now();
     // The PDF parser panics on hostile input; `from_pdf` contains that at its own boundary, and
     // this join converts any escaped panic into the typed process failure.
-    let parsed = tokio::task::spawn_blocking(move || {
-        from_pdf(
-            PdfDocumentInput {
-                owner,
-                source_address: address,
-                source_blob,
-                bytes: &bytes,
-            },
-            limits,
-        )
-    })
-    .await?;
+    let parsed = memory
+        .parse(move || {
+            from_pdf(
+                PdfDocumentInput {
+                    owner,
+                    source_address: address,
+                    source_blob,
+                    bytes: &bytes,
+                },
+                limits,
+            )
+        })
+        .await?;
     metrics::histogram!("ratatoskr_extractor_parse_duration_seconds")
         .record(parse_started.elapsed().as_secs_f64());
     let extraction = match parsed {

@@ -3,13 +3,16 @@
 const FRAGMENT: &str = include_str!("../../../deploy/nats/identity.conf");
 
 /// The publish allowlist of the EXTRACTOR stanza, in the order CONTRACTS.md S03 states it.
-const PUBLISH_ALLOW: [&str; 8] = [
+const PUBLISH_ALLOW: [&str; 11] = [
     "evt.content.document.extracted.v1",
     "evt.platform.operation.reported.v1",
     "cmd.content.render.requested.v1",
     "$JS.API.CONSUMER.INFO.ratatoskr_commands.ratatoskr_extractor_capture",
     "$JS.API.CONSUMER.MSG.NEXT.ratatoskr_commands.ratatoskr_extractor_capture",
     "$JS.ACK.ratatoskr_commands.ratatoskr_extractor_capture.>",
+    "$JS.API.CONSUMER.INFO.ratatoskr_commands.ratatoskr_extractor_operation_cancels",
+    "$JS.API.CONSUMER.MSG.NEXT.ratatoskr_commands.ratatoskr_extractor_operation_cancels",
+    "$JS.ACK.ratatoskr_commands.ratatoskr_extractor_operation_cancels.>",
     "$JS.API.CONSUMER.INFO.ratatoskr_events.ratatoskr_extractor_render_awaits",
     "$JS.API.CONSUMER.MSG.NEXT.ratatoskr_events.ratatoskr_extractor_render_awaits",
 ];

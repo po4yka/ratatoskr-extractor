@@ -14,7 +14,7 @@ use sqlx::{PgPool, PgTransaction};
 
 use crate::{
     CAPTURE_COMMAND_TYPE, CAPTURE_SUBJECT, ConsumeError, PRODUCER, QueuedRun, REPORT_SUBJECT,
-    Reception,
+    Reception, cancel,
 };
 
 /// Deployables allowed to request captures (XR-021 CONTRACTS.md S01).
@@ -143,7 +143,15 @@ pub async fn consume_capture(
     }
 
     queue_run(&mut transaction, &command).await?;
-    enqueue_queued_report(&mut transaction, &command).await?;
+    let cancelled = cancel::end_queued_runs(
+        &mut transaction,
+        command.operation_id,
+        command.tenant_id.user_id(),
+    )
+    .await?;
+    if !cancelled {
+        enqueue_queued_report(&mut transaction, &command).await?;
+    }
 
     sqlx::query(
         "update extractor.inbox_events

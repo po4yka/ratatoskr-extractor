@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Extractor command inbox and transactional report outbox.
 
+mod cancel;
 mod capture;
 mod completion;
 mod consumer;
@@ -14,6 +15,7 @@ pub const EVENTS_STREAM: &str = "ratatoskr_events";
 /// Shared fleet command stream carrying every `cmd.*` subject.
 pub const COMMAND_STREAM: &str = "ratatoskr_commands";
 
+pub use cancel::{cancel_run, cancellation_requested, consume_cancel};
 pub use capture::{
     CaptureCommand, CaptureSource, claim_queued_run, consume_capture, decode_capture, renew_lease,
 };
@@ -21,7 +23,7 @@ pub use completion::{
     complete_blob_document, complete_document, fail_run, record_fetch, reject_blob_quality,
     reject_quality, store_document_ir,
 };
-pub use consumer::{ConsumerReport, run_command_consumer};
+pub use consumer::{ConsumerReport, run_cancel_consumer, run_command_consumer};
 pub use outbox::{
     NatsPublisher, OutboxHealth, OutboxReport, PublishError, Publisher, ensure_event_stream_on,
     run_outbox_once,
@@ -39,6 +41,7 @@ use ratatoskr_identifiers::{BlobRef, UserId};
 
 const CAPTURE_COMMAND_TYPE: &str = "content.capture.requested.v1";
 const CAPTURE_SUBJECT: &str = "cmd.content.capture.requested.v1";
+const CANCEL_SUBJECT: &str = "cmd.platform.operation.cancel_requested.v1";
 const REPORT_SUBJECT: &str = "evt.platform.operation.reported.v1";
 const PRODUCER: &str = "ratatoskr-extractor";
 
@@ -104,30 +107,30 @@ pub struct QueuedRun {
     pub max_event_bytes: usize,
 }
 
-/// Why a capture command could not be consumed.
+/// Why a command could not be consumed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConsumeError {
-    /// The delivery subject is not the capture-command subject.
-    #[error("the delivery subject is not content.capture.requested.v1")]
+    /// The delivery subject is not the subject of the command.
+    #[error("the delivery subject is not the subject of this command")]
     InvalidSubject,
     /// The envelope type disagrees with its delivery subject.
-    #[error("the command type is not content.capture.requested.v1")]
+    #[error("the command type disagrees with its subject")]
     InvalidCommandType,
     /// The capture address is not an HTTP(S) URL.
     #[error("the capture URL scheme is unsupported")]
     InvalidUrlScheme,
     /// The command is not valid JSON for the published envelope or payload shape.
-    #[error("the capture command is malformed")]
+    #[error("the command is malformed")]
     Command(#[from] serde_json::Error),
     /// The command envelope or its typed payload violates the contract.
-    #[error("the capture command envelope is invalid")]
+    #[error("the command envelope is invalid")]
     CommandEnvelope(#[from] ratatoskr_event_envelope::CommandError),
-    /// The envelope producer is not allowed to request captures.
-    #[error("the capture command producer is not allowed")]
+    /// The envelope producer is not allowed to send this command.
+    #[error("the command producer is not allowed")]
     ForeignProducer,
-    /// The envelope has no owner, which every capture requires.
-    #[error("the capture command has no tenant")]
+    /// The envelope has no owner, which every command requires.
+    #[error("the command has no tenant")]
     MissingTenant,
     /// A service-controlled envelope identity is invalid.
     #[error("the operation report identity is invalid")]

@@ -15,6 +15,8 @@ Implemented records:
 - `provider_resolutions`: the ordered provider, link-post, fallback and render-policy steps of a run.
 - `media_archives`: accounting and expiry of archived YouTube media.
 - `render_budgets`: the number of render commands published per UTC day.
+- `operation_cancels`: the operations whose owner asked for a cancel in the last 8 days, also those
+  that no run of this service belongs to.
 - `outbox_events`, `inbox_events`.
 
 Host-strategy learning remains planned and has no table.

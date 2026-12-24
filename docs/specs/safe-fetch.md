@@ -56,6 +56,6 @@ The one bounded path that retrieves a URL and stores its bytes under an extracto
 - Decoded bytes are written to a staging file and linked into place under their SHA-256 digest below `blobs.root`. The `BlobRef` carries the owner `ratatoskr-extractor`, the digest, the effective media type and the exact length.
 - No filesystem path and no URL appears in a `BlobRef`, and no path leaves the repository boundary.
 - Stored bytes never change. A digest path that holds different bytes is an error.
-- A cancellation, timeout, stream error, limit or storage failure leaves no committed file and returns no `BlobRef`. A leftover staging file has a name the service chose, so it can be removed without reading a name from the source.
+- A cancellation, timeout, stream error, limit or storage failure leaves no committed file and returns no `BlobRef`, and removes the staging file. Only a crash can leave one, until the next start. It has a name the service chose, so it can be removed without reading a name from the source.
 
 Tests: `crates/safe-fetch/src/tests.rs`, `crates/blob-store/tests/store.rs`, `crates/blob-store/tests/verify.rs`, `crates/blob-store/tests/ownership.rs`.

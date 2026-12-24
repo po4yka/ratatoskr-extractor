@@ -193,19 +193,20 @@ async fn complete_html(
     let owner = run.owner;
     let parse_started = std::time::Instant::now();
     let charset = transport_charset(&fetched);
-    let document = tokio::task::spawn_blocking(move || {
-        from_html(
-            HtmlDocumentInput {
-                owner,
-                source_address: address,
-                source_blob: raw,
-                transport_charset: charset,
-                bytes: &bytes,
-            },
-            limits,
-        )
-    })
-    .await?;
+    let document = memory
+        .parse(move || {
+            from_html(
+                HtmlDocumentInput {
+                    owner,
+                    source_address: address,
+                    source_blob: raw,
+                    transport_charset: charset,
+                    bytes: &bytes,
+                },
+                limits,
+            )
+        })
+        .await?;
     metrics::histogram!("ratatoskr_extractor_parse_duration_seconds")
         .record(parse_started.elapsed().as_secs_f64());
     let extraction = match document {
@@ -346,19 +347,20 @@ async fn complete_provider(
     };
     let owner = run.owner;
     let parse_started = std::time::Instant::now();
-    let parsed = tokio::task::spawn_blocking(move || {
-        from_provider(
-            ProviderInput {
-                owner,
-                source_address: payload_address,
-                source_blob: raw,
-                route,
-                bytes: &bytes,
-            },
-            limits,
-        )
-    })
-    .await?;
+    let parsed = memory
+        .parse(move || {
+            from_provider(
+                ProviderInput {
+                    owner,
+                    source_address: payload_address,
+                    source_blob: raw,
+                    route,
+                    bytes: &bytes,
+                },
+                limits,
+            )
+        })
+        .await?;
     metrics::histogram!("ratatoskr_extractor_parse_duration_seconds")
         .record(parse_started.elapsed().as_secs_f64());
     let extraction = match parsed {
@@ -652,21 +654,22 @@ async fn escalate_to_render(
                 max_dom_nodes: parser.max_dom_nodes,
             };
             let parse_started = std::time::Instant::now();
-            let parsed = tokio::task::spawn_blocking(move || {
-                from_html(
-                    HtmlDocumentInput {
-                        owner,
-                        source_address: address,
-                        source_blob: completed.dom.clone(),
-                        // The worker serializes the DOM as UTF-8, and the DOM can still hold the
-                        // `<meta>` declaration of the source encoding.
-                        transport_charset: Some("UTF-8"),
-                        bytes: &rendered,
-                    },
-                    parse_limits,
-                )
-            })
-            .await?;
+            let parsed = memory
+                .parse(move || {
+                    from_html(
+                        HtmlDocumentInput {
+                            owner,
+                            source_address: address,
+                            source_blob: completed.dom.clone(),
+                            // The worker serializes the DOM as UTF-8, and the DOM can still hold the
+                            // `<meta>` declaration of the source encoding.
+                            transport_charset: Some("UTF-8"),
+                            bytes: &rendered,
+                        },
+                        parse_limits,
+                    )
+                })
+                .await?;
             metrics::histogram!("ratatoskr_extractor_parse_duration_seconds")
                 .record(parse_started.elapsed().as_secs_f64());
             match parsed {

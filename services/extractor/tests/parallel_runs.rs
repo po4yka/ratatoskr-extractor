@@ -244,6 +244,75 @@ async fn a_page_is_not_parsed_before_its_memory_is_free() -> TestResult {
     Ok(())
 }
 
+/// Records a cancel of every run without touching the runs, as when a claim and a cancel overlap.
+async fn request_cancels(pool: &sqlx::PgPool, runs: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "insert into extractor.operation_cancels (operation_id, owner_id, received_at)
+         select operation_id, owner_id, now() from extractor.extraction_runs
+          order by queued_at limit $1",
+    )
+    .bind(runs)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_stops_a_run_in_progress_and_frees_its_slot() -> TestResult {
+    let gate = Arc::new(Notify::new());
+    let mut fixture = Fixture::create(vec![page().stall_until(Arc::clone(&gate)), page()]).await?;
+    fixture.worker.config.worker.max_parallel_runs = 1;
+    fixture.queue(2).await?;
+    let worker = fixture.start();
+    fixture.server.wait_for_requests(1).await;
+
+    request_cancels(&fixture.worker.pool, 1).await?;
+    // The page of the first run never arrives, so only the cancel can end that run.
+    fixture.wait_for("cancelled", 1).await?;
+    fixture.wait_for("succeeded", 1).await?;
+    let reported: i64 = sqlx::query_scalar(
+        "select count(*) from extractor.outbox_events
+          where payload #>> '{payload,status}' = 'cancelled'",
+    )
+    .fetch_one(&fixture.worker.pool)
+    .await?;
+    assert_eq!(reported, 1);
+    fixture.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_run_cancelled_before_its_start_makes_no_request() -> TestResult {
+    let fixture = Fixture::create(vec![page()]).await?;
+    fixture.queue(1).await?;
+    request_cancels(&fixture.worker.pool, 1).await?;
+    let worker = fixture.start();
+
+    fixture.wait_for("cancelled", 1).await?;
+    assert_eq!(fixture.server.request_count(), 0);
+    fixture.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_parser_keeps_its_memory_until_it_ends() -> TestResult {
+    let budget = MemoryBudget::new(1_024);
+    let cancelled = budget.for_run();
+    cancelled.reserve(1_024).await;
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    {
+        // A parser thread cannot be stopped; dropping the run only stops the wait for it.
+        let parsing = std::pin::pin!(cancelled.parse(move || finished.recv()));
+        let waited = tokio::time::timeout(Duration::from_millis(50), parsing).await;
+        assert!(waited.is_err());
+    }
+    drop(cancelled);
+
+    let next = budget.for_run();
+    assert!(!granted(&next, 1_024).await);
+    finish.send(())?;
+    tokio::time::timeout(PATIENCE, next.reserve(1_024)).await?;
+    Ok(())
+}
+
 /// Whether a reservation is granted without waiting for anyone.
 async fn granted(memory: &RunMemory, bytes: u64) -> bool {
     tokio::time::timeout(Duration::from_millis(50), memory.reserve(bytes))
