@@ -4,10 +4,13 @@
 
 mod candidate;
 mod charset;
+mod convert;
 mod dom;
+mod table;
 
 use ratatoskr_document_contracts::{
-    Document, DocumentAddress, DocumentBlock, DocumentProvenance, ExtractionStrategy, LanguageTag,
+    Document, DocumentAddress, DocumentBlock, DocumentListItem, DocumentProvenance,
+    ExtractionStrategy, LanguageTag,
 };
 use ratatoskr_identifiers::{
     BlobRef, BlockId, ContentDigest, DigestAlgorithm, DigestHex, DocumentId, UserId,
@@ -202,7 +205,7 @@ pub fn from_html(
     for decision in &mut decisions {
         decision.selected = decision.strategy == selected_strategy.as_str();
     }
-    let blocks = selected.blocks.clone();
+    let blocks = selected.document_blocks();
     let strategy = ExtractionStrategy::parse(selected.strategy.as_str())
         .map_err(|_| DocumentIrError::InvalidIdentity)?;
     let document = assemble_document(
@@ -294,8 +297,29 @@ pub fn stable_document_id(owner: UserId, content_digest: &ContentDigest) -> Docu
 #[derive(serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum DigestBlock<'a> {
-    Heading { level: u8, text: &'a str },
-    Paragraph { text: &'a str },
+    Heading {
+        level: u8,
+        text: &'a str,
+    },
+    Paragraph {
+        text: &'a str,
+    },
+    List {
+        ordered: bool,
+        items: &'a [DocumentListItem],
+    },
+    Code {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        language: Option<&'a str>,
+        text: &'a str,
+    },
+    Quote {
+        text: &'a str,
+    },
+    Table {
+        header: &'a [String],
+        rows: &'a [Vec<String>],
+    },
 }
 
 fn canonical_block_content(blocks: &[DocumentBlock]) -> Result<String, DocumentIrError> {
@@ -307,6 +331,16 @@ fn canonical_block_content(blocks: &[DocumentBlock]) -> Result<String, DocumentI
                 text,
             }),
             DocumentBlock::Paragraph { text, .. } => Ok(DigestBlock::Paragraph { text }),
+            DocumentBlock::List { ordered, items, .. } => Ok(DigestBlock::List {
+                ordered: *ordered,
+                items,
+            }),
+            DocumentBlock::Code { language, text, .. } => Ok(DigestBlock::Code {
+                language: language.as_deref(),
+                text,
+            }),
+            DocumentBlock::Quote { text, .. } => Ok(DigestBlock::Quote { text }),
+            DocumentBlock::Table { header, rows, .. } => Ok(DigestBlock::Table { header, rows }),
             _ => Err(DocumentIrError::UnsupportedBlock),
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -331,7 +365,11 @@ fn assign_block_ids(
         let block_id = BlockId(uuid::Uuid::from_bytes(bytes));
         match block {
             DocumentBlock::Heading { block_id: id, .. }
-            | DocumentBlock::Paragraph { block_id: id, .. } => *id = block_id,
+            | DocumentBlock::Paragraph { block_id: id, .. }
+            | DocumentBlock::List { block_id: id, .. }
+            | DocumentBlock::Code { block_id: id, .. }
+            | DocumentBlock::Quote { block_id: id, .. }
+            | DocumentBlock::Table { block_id: id, .. } => *id = block_id,
             _ => return Err(DocumentIrError::UnsupportedBlock),
         }
     }
@@ -340,14 +378,14 @@ fn assign_block_ids(
 
 fn evaluate(candidate: &candidate::Candidate, title: Option<&str>) -> CandidateDecision {
     let (metrics, score, accepted, reasons) = score_blocks(
-        &candidate.blocks,
+        &candidate.evidence().collect::<Vec<_>>(),
         candidate.link_characters,
         candidate.boilerplate_characters,
         title,
     );
     CandidateDecision {
         strategy: candidate.strategy.as_str().to_owned(),
-        blocks: candidate.blocks.clone(),
+        blocks: candidate.document_blocks(),
         evaluator_version: "quality_v1",
         metrics,
         score,
@@ -368,7 +406,8 @@ pub fn evaluate_plain_text(
     blocks: &[DocumentBlock],
     title: Option<&str>,
 ) -> CandidateDecision {
-    let (metrics, score, accepted, reasons) = score_blocks(blocks, 0, 0, title);
+    let (metrics, score, accepted, reasons) =
+        score_blocks(&blocks.iter().collect::<Vec<_>>(), 0, 0, title);
     CandidateDecision {
         strategy: strategy.to_owned(),
         blocks: blocks.to_vec(),
@@ -382,12 +421,15 @@ pub fn evaluate_plain_text(
 }
 
 fn score_blocks(
-    blocks: &[DocumentBlock],
+    blocks: &[&DocumentBlock],
     link_characters: usize,
     boilerplate_characters: usize,
     title: Option<&str>,
 ) -> (QualityMetrics, u16, bool, Vec<QualityReason>) {
-    let text_characters = blocks.iter().map(block_text_len).sum::<usize>();
+    let text_characters = blocks
+        .iter()
+        .map(|block| block_text_len(block))
+        .sum::<usize>();
     let paragraph_count = blocks
         .iter()
         .filter(|block| matches!(block, DocumentBlock::Paragraph { .. }))
@@ -452,7 +494,7 @@ fn share(total: usize, excluded: usize, weight: u16) -> u16 {
     u16::try_from(weighted).unwrap_or(weight)
 }
 
-fn title_matches(blocks: &[DocumentBlock], title: Option<&str>) -> bool {
+fn title_matches(blocks: &[&DocumentBlock], title: Option<&str>) -> bool {
     title.is_some_and(|title| {
         blocks.iter().any(|block| {
             matches!(block, DocumentBlock::Heading { text, .. } if text.eq_ignore_ascii_case(title))
@@ -460,26 +502,18 @@ fn title_matches(blocks: &[DocumentBlock], title: Option<&str>) -> bool {
     })
 }
 
-fn block(element: Element<'_>) -> Option<DocumentBlock> {
-    match element.name() {
-        "h1" => heading(1, element),
-        "h2" => heading(2, element),
-        "h3" => heading(3, element),
-        "h4" => heading(4, element),
-        "h5" => heading(5, element),
-        "h6" => heading(6, element),
-        "p" => normalized_text(element).map(paragraph_block),
-        _ => None,
-    }
-}
-
-fn heading(level: u8, element: Element<'_>) -> Option<DocumentBlock> {
-    normalized_text(element).map(|text| heading_block(level, text))
-}
-
 fn block_text_len(block: &DocumentBlock) -> usize {
     match block {
-        DocumentBlock::Heading { text, .. } | DocumentBlock::Paragraph { text, .. } => text.len(),
+        DocumentBlock::Heading { text, .. }
+        | DocumentBlock::Paragraph { text, .. }
+        | DocumentBlock::Code { text, .. }
+        | DocumentBlock::Quote { text, .. } => text.len(),
+        DocumentBlock::List { items, .. } => items.iter().map(|item| item.text.len()).sum(),
+        DocumentBlock::Table { header, rows, .. } => header
+            .iter()
+            .chain(rows.iter().flatten())
+            .map(String::len)
+            .sum(),
         _ => 0,
     }
 }

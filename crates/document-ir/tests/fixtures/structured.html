@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head><title>Build a River Gauge</title></head>
+<body>
+<nav><ul><li><a href="/">Home</a></li><li><a href="/guides">Guides</a></li></ul></nav>
+<article>
+<h1>Build a River Gauge</h1>
+<div class="byline">By the synthetic corpus</div>
+<p>A small gauge records the level of a river every hour, and a year of such records shows when a flood is unusual.</p>
+<h2>Parts</h2>
+<ul>
+  <li>One sensor
+    <ul><li>a cable of <b>two</b> metres</li><li>a bracket</li></ul>
+  </li>
+  <li>One battery</li>
+</ul>
+<ol><li><p>Fix the bracket.</p></li><li><p>Start the program:</p><pre><code class="language-python">for hour in range(24):
+    print(hour,  read())
+</code></pre><p>It prints one line for each hour.</p></li><li>Close the lid.</li></ol>
+<dl><dt>Datum</dt><dd>The level that counts as zero.</dd></dl>
+<blockquote><p>Measure twice.</p><p>Drill once.</p><footer>A synthetic builder</footer></blockquote>
+<figure><img src="gauge.png" alt="A gauge"><figcaption>The finished gauge.</figcaption></figure>
+<table>
+  <caption>Levels in one week</caption>
+  <thead><tr><th>Day</th><th>Low</th><th>High</th></tr></thead>
+  <tbody>
+    <tr><td>Monday</td><td>1.2</td><td>1.9</td></tr>
+    <tr><td rowspan="2">Tuesday</td><td>1.1</td><td>2.4</td></tr>
+    <tr><td colspan="2">second reading lost</td></tr>
+  </tbody>
+</table>
+<table role="presentation"><tr><td>Next: calibrate the gauge.</td><td>Previous: choose a place.</td></tr></table>
+</article>
+<footer><p>Synthetic fixture.</p></footer>
+</body>
+</html>

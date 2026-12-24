@@ -14,6 +14,8 @@ Three strategies read the same DOM. None of them fetches, parses or renders agai
 
 Text inside `aside`, `footer`, `form`, `header` and `nav` counts as boilerplate.
 
+Loose text, which `document-ir.md` defines, is in the document but counts nowhere in this page: not for the choice of a container and not for the score. A challenge page or a script shell is often a wall of text in `div` elements, and it must stay rejected. The text of every other block counts, and only paragraphs count for the paragraph distribution.
+
 ## Score
 
 The evaluator version is `quality_v1`. The total is 0 to 1000 and is stored divided by 1000.
@@ -31,7 +33,7 @@ The evaluator version is `quality_v1`. The total is 0 to 1000 and is stored divi
 - The same evidence and evaluator version always give the same components, score, reasons and winner.
 - When no candidate is accepted, the run fails with the class `quality` and no document event is published. `render-pipeline.md` says when a browser render is tried first.
 
-Tests: `crates/document-ir/tests/candidates.rs`, `crates/document-ir/tests/quality.rs`.
+Tests: `crates/document-ir/tests/blocks.rs`, `crates/document-ir/tests/candidates.rs`, `crates/document-ir/tests/quality.rs`.
 
 ## Stored decisions
 

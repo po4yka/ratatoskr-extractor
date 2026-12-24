@@ -1,6 +1,6 @@
 {
   "report": {
-    "case_count": 6,
+    "case_count": 7,
     "iterations": 100,
     "throughput_documents_per_second": 945.7893268120882,
     "p50_microseconds": 201,
