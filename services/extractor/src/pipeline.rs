@@ -44,21 +44,15 @@ pub enum ProcessError {
     /// Database initialization failed.
     #[error("database initialization failed")]
     Database(#[from] extractor_persistence::PersistenceError),
-    /// Event bus initialization failed.
-    #[error("event bus initialization failed")]
-    Bus(#[from] extractor_eventing::PublishError),
-    /// Edge has not provisioned a durable this process needs.
-    #[error("{0}")]
-    Topology(#[from] extractor_eventing::TopologyError),
     /// Event pipeline failed.
     #[error("event pipeline failed")]
     Eventing(#[from] extractor_eventing::ConsumeError),
     /// Background task failed.
     #[error("background task failed")]
     Join(#[from] tokio::task::JoinError),
-    /// A required background task stopped.
-    #[error("a required background task stopped")]
-    BackgroundStopped,
+    /// Background tasks did not finish within the shutdown limit.
+    #[error("{0}")]
+    Drain(#[from] ratatoskr_service_runtime::DrainError),
     /// Document IR identity is invalid.
     #[error("Document IR identity is invalid")]
     DocumentIdentity,

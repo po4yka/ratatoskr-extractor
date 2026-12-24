@@ -27,6 +27,7 @@ ratatoskr-extractor-pdf.workspace = true
 ratatoskr-extractor-persistence.workspace = true
 ratatoskr-extractor-providers.workspace = true
 ratatoskr-render-job.workspace = true
+ratatoskr-service-runtime.workspace = true
 ratatoskr-extractor-safe-fetch.workspace = true
 ratatoskr-extractor-telemetry.workspace = true
 ratatoskr-extractor-youtube.workspace = true

@@ -94,7 +94,7 @@ pub struct BusConfig {
     /// Outbox and worker scheduler cadence.
     pub poll_interval_ms: u64,
     /// Maximum rows published in one pass.
-    pub outbox_batch_size: i64,
+    pub outbox_batch_size: u32,
     /// Work lease, longer than the network deadline.
     pub worker_lease_seconds: i32,
     /// Creates streams and the capture durable; for an unauthenticated development broker only.

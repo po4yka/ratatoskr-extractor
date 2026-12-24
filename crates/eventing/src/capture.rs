@@ -10,15 +10,19 @@ use ratatoskr_identifiers::{
     MediaType, OperationId, TenantRef, UserId, WireTimestamp,
 };
 use ratatoskr_operation_contracts::{OperationReported, OperationStatus};
+use ratatoskr_service_runtime::OutboxMessage;
 use sqlx::{PgPool, PgTransaction};
 
 use crate::{
-    CAPTURE_COMMAND_TYPE, CAPTURE_SUBJECT, ConsumeError, PRODUCER, QueuedRun, REPORT_SUBJECT,
-    Reception, cancel,
+    CAPTURE_COMMAND_TYPE, CAPTURE_SUBJECT, ConsumeError, PRODUCER, QueuedRun, Reception, cancel,
+    outbox,
 };
 
 /// Deployables allowed to request captures (XR-021 CONTRACTS.md S01).
 const ALLOWED_PRODUCERS: [&str; 2] = ["ratatoskr-platform", "ratatoskr-x"];
+
+/// Name under which the inbox records captures, whatever the durable of a development broker is.
+const INBOX_CONSUMER: &str = crate::CAPTURE_DURABLE;
 
 /// What a capture command asks the extractor to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,8 +113,9 @@ pub fn decode_capture(subject: &str, payload: &[u8]) -> Result<CaptureCommand, C
 
 /// Consumes one capture command delivery.
 ///
-/// The inbox claim, operation report, outbox row, and applied marker commit in one `PostgreSQL`
-/// transaction. A repeated `command_id` performs no second effect.
+/// The inbox row, the queued run and the operation report commit in one `PostgreSQL` transaction. A
+/// repeated `command_id` performs no second effect: the inbox keeps it for 8 days and the run for
+/// ever.
 ///
 /// # Errors
 ///
@@ -123,26 +128,20 @@ pub async fn consume_capture(
     let command = decode_capture(subject, payload)?;
 
     let mut transaction = pool.begin().await?;
-    let inserted = sqlx::query_scalar::<_, uuid::Uuid>(
-        "insert into extractor.inbox_events
-             (command_id, subject, command_type, producer, received_at)
-         values ($1, $2, $3, $4, transaction_timestamp())
-         on conflict (command_id) do nothing
-         returning command_id",
-    )
-    .bind(command.command_id)
-    .bind(subject)
-    .bind(CAPTURE_COMMAND_TYPE)
-    .bind(command.producer.as_str())
-    .fetch_optional(&mut *transaction)
-    .await?;
-
-    if inserted.is_none() {
+    let new = outbox::inbox()?
+        .record(
+            &mut transaction,
+            INBOX_CONSUMER,
+            command.command_id,
+            subject,
+        )
+        .await?
+        && queue_run(&mut transaction, &command).await?;
+    if !new {
         transaction.commit().await?;
         return Ok(Reception::Duplicate);
     }
 
-    queue_run(&mut transaction, &command).await?;
     let cancelled = cancel::end_queued_runs(
         &mut transaction,
         command.operation_id,
@@ -152,15 +151,6 @@ pub async fn consume_capture(
     if !cancelled {
         enqueue_queued_report(&mut transaction, &command).await?;
     }
-
-    sqlx::query(
-        "update extractor.inbox_events
-            set applied_at = transaction_timestamp(), outcome = 'applied'
-          where command_id = $1",
-    )
-    .bind(command.command_id)
-    .execute(&mut *transaction)
-    .await?;
 
     transaction.commit().await?;
     Ok(Reception::Applied)
@@ -288,21 +278,23 @@ struct IntakeSource {
     parser_version: &'static str,
 }
 
+/// Queues the run of `command`. Returns `false` when the command already has one.
 async fn queue_run(
     transaction: &mut PgTransaction<'_>,
     command: &CaptureCommand,
-) -> Result<(), ConsumeError> {
+) -> Result<bool, ConsumeError> {
     let source = match &command.source {
         CaptureSource::Url(url) => url_source(transaction, command, url).await?,
         CaptureSource::Blob(blob) => blob_source(transaction, command, blob).await?,
     };
-    sqlx::query(
+    let inserted = sqlx::query(
         "insert into extractor.extraction_runs
              (run_id, command_id, operation_id, owner_id, correlation_id, source_id,
               status, policy_version, normalizer_version, parser_version, queued_at,
-              blob_owner, blob_media_type, blob_length_bytes)
+              blob_owner, blob_media_type, blob_length_bytes, producer)
          values ($1, $2, $3, $4, $5, $6, 'queued', $7, $8, $9, transaction_timestamp(),
-                 $10, $11, $12)",
+                 $10, $11, $12, $13)
+         on conflict (command_id) do nothing",
     )
     .bind(uuid::Uuid::now_v7())
     .bind(command.command_id)
@@ -316,9 +308,10 @@ async fn queue_run(
     .bind(source.claim.as_ref().map(|claim| claim.owner.as_str()))
     .bind(source.claim.as_ref().map(|claim| claim.media_type.as_str()))
     .bind(source.claim.as_ref().map(|claim| claim.length_bytes))
+    .bind(command.producer.as_str())
     .execute(&mut **transaction)
     .await?;
-    Ok(())
+    Ok(inserted.rows_affected() == 1)
 }
 
 async fn url_source(
@@ -414,9 +407,8 @@ async fn enqueue_queued_report(
     transaction: &mut PgTransaction<'_>,
     command: &CaptureCommand,
 ) -> Result<(), ConsumeError> {
-    let event_id = EventId::new_v7();
     let mut envelope = EventEnvelope {
-        event_id,
+        event_id: EventId::new_v7(),
         event_type: OperationReported::event_type(),
         occurred_at: WireTimestamp::now(),
         producer: ProducerName::parse(PRODUCER)?,
@@ -441,23 +433,7 @@ async fn enqueue_queued_report(
         warnings: Vec::new(),
         extensions: Extensions::new(),
     })?;
-    let serialized = serde_json::to_value(&envelope)?;
-
-    sqlx::query(
-        "insert into extractor.outbox_events
-             (outbox_id, message_id, causation_command_id, operation_id, subject, payload,
-              enqueued_at, next_attempt_at)
-         values ($1, $2, $3, $4, $5, $6, transaction_timestamp(), transaction_timestamp())",
-    )
-    .bind(uuid::Uuid::now_v7())
-    .bind(event_id.0)
-    .bind(command.command_id)
-    .bind(command.operation_id.0)
-    .bind(REPORT_SUBJECT)
-    .bind(serialized)
-    .execute(&mut **transaction)
-    .await?;
-    Ok(())
+    Ok(outbox::enqueue(transaction, &OutboxMessage::event(&envelope)?).await?)
 }
 
 fn routing_policy() -> RoutingPolicy {

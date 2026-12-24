@@ -2684,6 +2684,7 @@ dependencies = [
  "ratatoskr-identifiers",
  "ratatoskr-operation-contracts",
  "ratatoskr-render-job",
+ "ratatoskr-service-runtime",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -2716,6 +2717,7 @@ version = "0.1.0"
 dependencies = [
  "ratatoskr-extractor-persistence",
  "ratatoskr-identifiers",
+ "ratatoskr-service-runtime",
  "serde_json",
  "sqlx",
  "thiserror",
@@ -2786,6 +2788,7 @@ dependencies = [
  "ratatoskr-extractor-youtube",
  "ratatoskr-identifiers",
  "ratatoskr-render-job",
+ "ratatoskr-service-runtime",
  "secrecy",
  "serde_json",
  "sqlx",
@@ -2898,6 +2901,26 @@ dependencies = [
  "ratatoskr-identifiers",
  "serde",
  "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "ratatoskr-service-runtime"
+version = "0.1.0"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+dependencies = [
+ "async-nats",
+ "futures-util",
+ "ratatoskr-event-envelope",
+ "ratatoskr-identifiers",
+ "ratatoskr-operation-contracts",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
  "uuid",
 ]
 

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Extractor command inbox and transactional report outbox.
 
+mod bus;
 mod cancel;
 mod capture;
 mod completion;
@@ -15,6 +16,7 @@ pub const EVENTS_STREAM: &str = "ratatoskr_events";
 /// Shared fleet command stream carrying every `cmd.*` subject.
 pub const COMMAND_STREAM: &str = "ratatoskr_commands";
 
+pub use bus::{BusConnection, BusError};
 pub use cancel::{cancel_run, cancellation_requested, consume_cancel};
 pub use capture::{
     CaptureCommand, CaptureSource, claim_queued_run, consume_capture, decode_capture, renew_lease,
@@ -23,17 +25,14 @@ pub use completion::{
     complete_blob_document, complete_document, fail_run, record_fetch, reject_blob_quality,
     reject_quality, store_document_ir,
 };
-pub use consumer::{ConsumerReport, run_cancel_consumer, run_command_consumer};
-pub use outbox::{
-    NatsPublisher, OutboxHealth, OutboxReport, PublishError, Publisher, ensure_event_stream_on,
-    run_outbox_once,
-};
+pub use consumer::{CommandProcessor, spawn_consumers, spawn_render_awaits_check};
+pub use outbox::{outbox_stats, relay, relay_with};
 pub use render::{
     RenderBudget, RenderBus, RenderOutcome, RenderRequestError, consume_render_budget,
     request_render,
 };
 pub use terminal::ResolutionStep;
-pub use topology::{CAPTURE_DURABLE, TopologyError, verify_bus_topology};
+pub use topology::{CAPTURE_DURABLE, TopologyError};
 
 use extractor_blob_store::BlobStoreError;
 use ratatoskr_event_envelope::EnvelopeError;
@@ -42,7 +41,6 @@ use ratatoskr_identifiers::{BlobRef, UserId};
 const CAPTURE_COMMAND_TYPE: &str = "content.capture.requested.v1";
 const CAPTURE_SUBJECT: &str = "cmd.content.capture.requested.v1";
 const CANCEL_SUBJECT: &str = "cmd.platform.operation.cancel_requested.v1";
-const REPORT_SUBJECT: &str = "evt.platform.operation.reported.v1";
 const PRODUCER: &str = "ratatoskr-extractor";
 
 /// Result of consuming one capture command delivery.

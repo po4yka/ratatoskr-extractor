@@ -83,5 +83,5 @@ time out. The worker runs several captures at once, so `RenderBus` lets one requ
 Commands and events are idempotent and versioned. Errors distinguish policy, invalid input, unavailable source, resource limit, parser, browser, and transient dependency failures. Raw URLs and content are not logged. Browser requests cannot silently inherit provider credentials.
 
 The command inbox, owned state, and initial report commit together. Successful fetch/Document IR
-facts and both terminal outbox rows commit together. The publisher marks a row delivered only after
+facts and both terminal outbox rows commit together. The relay marks a row published only after
 JetStream acknowledges it.

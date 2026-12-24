@@ -2,25 +2,25 @@
 
 What happens to an outgoing message that the broker does not accept. The operator sees it in readiness and metrics, the user in the operation report.
 
+The relay of `ratatoskr-service-runtime` does this work. Its [spec](https://github.com/po4yka/ratatoskr-contracts/blob/main/docs/specs/service-runtime.md) has the details; this file says what an operator of the extractor sees.
+
 ## Transient failures
 
-- A failure that is not permanent records the attempt, a safe class in `last_error` (`publish_failed`) and the next attempt time. The backoff doubles from 1 s and stops at 300 s.
-- Such a row is never dead-lettered, whatever the number of attempts. It is published in the first pass that succeeds.
+- A failure that is not permanent records the attempt, the class `publish_failed` in `last_error` and the next attempt time. The wait starts at 2 s, doubles and stops at 300 s.
+- Such a message is never given up, whatever the number of attempts. It is published in the first pass that succeeds.
 
 ## Undeliverable messages
 
-- A message whose serialized body exceeds the broker's `max_payload` minus 1 KiB is refused before it is sent, without waiting for an acknowledgement.
-- The row gets `dead_lettered_at` and `payload_too_large` after one attempt. A message that cannot be serialized is treated the same way, as `payload_unserializable`.
-- Later rows of the same pass are published without delay.
+- A message whose serialized body exceeds the broker's `max_payload` minus 1 KiB is refused before it is sent. It gets `undeliverable_at` and `payload_too_large` after one attempt.
+- Later messages of the same pass are published without delay.
 
-## Readiness
+## Readiness and metrics
 
-- `/health/ready` is 503 when a publish failed in the last pass that tried one, and the oldest unpublished publishable row has at least 3 attempts or is older than 300 seconds.
-- It is 200 again after a pass that publishes every due row, or when no unpublished row is left. A pass that finds rows but none due changes nothing.
-- An undeliverable row does not count. The unhealthy state does not stop the publisher.
-- Metrics: `ratatoskr_extractor_outbox_publications_total`, `ratatoskr_extractor_outbox_undeliverable_total`, `ratatoskr_extractor_outbox_publisher_unhealthy_total`.
+- The component `outbox` is down with `publish_failed` while the oldest waiting message has 3 failed attempts, or has failed and is older than 300 seconds. `/health/ready` is 503 then. Later messages that go out do not make it ready.
+- An undeliverable message does not count. The relay goes on in both cases.
+- `/metrics` has two gauges, counted in the database at each request: `ratatoskr_extractor_outbox_pending` and `ratatoskr_extractor_outbox_undeliverable`. An undeliverable message is lost work that only a person can repair. When the database does not answer, both lines are absent.
 
-Tests: `crates/eventing/tests/outbox.rs`, `crates/eventing/tests/authorized_bus.rs`.
+Tests: `crates/eventing/tests/outbox.rs`, `services/extractor/tests/admin.rs`.
 
 ## Oversized documents
 

@@ -78,7 +78,7 @@ async fn single_candidate_completion_commits_like_html() -> Result<(), Box<dyn s
             (select count(*) from extractor.artifacts where run_id = $1),
             (select count(*) from extractor.artifacts where run_id = $1
                 and kind = 'raw_source' and media_type = 'application/pdf'),
-            (select count(*) from extractor.outbox_events
+            (select count(*) from extractor.outbox
                 where subject = 'evt.content.document.extracted.v1'),
             (select status from extractor.extraction_runs where run_id = $1)",
     )
@@ -288,7 +288,7 @@ async fn reddit_run_completes_from_json() -> Result<(), Box<dyn std::error::Erro
                 and c.strategy = 'reddit_post'),
             (select count(*) from extractor.artifacts a where a.run_id = r.run_id
                 and a.kind = 'document_ir'),
-            (select count(*) from extractor.outbox_events o
+            (select count(*) from extractor.outbox o
                 where o.subject = 'evt.content.document.extracted.v1')
            from extractor.extraction_runs r where r.run_id = $1",
     )
@@ -442,7 +442,7 @@ async fn pdf_media_type_takes_direct_path_end_to_end() -> Result<(), Box<dyn std
                 and c.strategy = 'direct_pdf'),
             (select count(*) from extractor.artifacts a where a.run_id = r.run_id
                 and a.kind = 'document_ir'),
-            (select count(*) from extractor.outbox_events o
+            (select count(*) from extractor.outbox o
                 where o.subject = 'evt.content.document.extracted.v1'
                 and o.payload->'aggregate_id' is not null)
            from extractor.extraction_runs r where r.run_id = $1",
@@ -569,14 +569,6 @@ async fn queue_direct(
         .unwrap_or("localhost")
         .to_owned();
     sqlx::query(
-        "insert into extractor.inbox_events (command_id, subject, command_type, producer, received_at)
-         values ($1, 'cmd.content.capture.requested.v1', 'content.capture.requested.v1',
-                 'ratatoskr-platform', transaction_timestamp())",
-    )
-    .bind(command_id)
-    .execute(pool)
-    .await?;
-    sqlx::query(
         "insert into extractor.sources
              (source_id, owner_id, original_url, normalized_url, canonical_url, host,
               classification, created_at)
@@ -592,9 +584,9 @@ async fn queue_direct(
     sqlx::query(
         "insert into extractor.extraction_runs
              (run_id, command_id, operation_id, owner_id, correlation_id, source_id,
-              status, policy_version, normalizer_version, parser_version, queued_at)
+              status, policy_version, normalizer_version, parser_version, queued_at, producer)
          values ($1, $2, $3, $4, $5, $6, 'queued', 'ssrf-v1', 'url-v1', 'html-v1',
-                 transaction_timestamp())",
+                 transaction_timestamp(), 'ratatoskr-platform')",
     )
     .bind(run_id)
     .bind(command_id)

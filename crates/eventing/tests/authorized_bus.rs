@@ -12,8 +12,8 @@ use std::time::Duration;
 use async_nats::jetstream::consumer::{AckPolicy, DeliverPolicy, pull};
 use async_nats::jetstream::{self, Context};
 use extractor_eventing::{
-    NatsPublisher, Publisher, RenderBus, RenderOutcome, request_render, run_cancel_consumer,
-    run_command_consumer, run_outbox_once, verify_bus_topology,
+    BusConnection, RenderBus, RenderOutcome, relay, request_render, spawn_consumers,
+    spawn_render_awaits_check,
 };
 use extractor_persistence::test_support::TestDatabase;
 use extractor_test_support::broker::{AuthorizedBroker, TestIdentity};
@@ -21,6 +21,9 @@ use extractor_test_support::capture::{CaptureCommandJson, cancel_command};
 use futures_util::StreamExt as _;
 use ratatoskr_identifiers::{
     BlobOwner, BlobRef, ContentDigest, DigestAlgorithm, DigestHex, MediaType,
+};
+use ratatoskr_service_runtime::{
+    ComponentState, NatsPublisher, Publisher as _, Readiness, Supervisor,
 };
 use render_job::{
     NetworkEvidence, RENDER_COMPLETED_SUBJECT, RENDER_REQUESTED_SUBJECT, RenderBudgets,
@@ -64,7 +67,7 @@ impl Harness {
         let identity = TestIdentity::generate()?;
         let broker = AuthorizedBroker::start(&identity.substitute_into(fragment)?).await?;
         let seed = identity.write_seed(broker.directory(), "extractor")?;
-        let administrator = NatsPublisher::connect_with_options(
+        let administrator = BusConnection::connect_with_options(
             broker.url(),
             async_nats::ConnectOptions::with_user_and_password(
                 AuthorizedBroker::ADMIN_USER.to_owned(),
@@ -78,19 +81,7 @@ impl Harness {
         if durables {
             create_capture_durable(&admin, Duration::from_secs(30)).await?;
             create_cancel_durable(&admin, -1).await?;
-            admin
-                .create_consumer_on_stream(
-                    pull::Config {
-                        durable_name: Some(RENDER_AWAITS_DURABLE.to_owned()),
-                        filter_subject: "evt.content.render.>".to_owned(),
-                        ack_policy: AckPolicy::None,
-                        deliver_policy: DeliverPolicy::New,
-                        ack_wait: Duration::from_secs(30),
-                        ..pull::Config::default()
-                    },
-                    EVENTS,
-                )
-                .await?;
+            create_render_awaits_durable(&admin).await?;
             admin
                 .create_consumer_on_stream(
                     pull::Config {
@@ -119,8 +110,8 @@ impl Harness {
         .await?)
     }
 
-    async fn extractor(&self) -> Result<NatsPublisher, Box<dyn std::error::Error>> {
-        Ok(NatsPublisher::connect_with_nkey(self.broker.url(), &self.seed).await?)
+    async fn extractor(&self) -> Result<BusConnection, Box<dyn std::error::Error>> {
+        Ok(BusConnection::connect_with_nkey(self.broker.url(), &self.seed).await?)
     }
 }
 
@@ -164,6 +155,23 @@ async fn create_cancel_durable(
     Ok(())
 }
 
+async fn create_render_awaits_durable(admin: &Context) -> Result<(), Box<dyn std::error::Error>> {
+    admin
+        .create_consumer_on_stream(
+            pull::Config {
+                durable_name: Some(RENDER_AWAITS_DURABLE.to_owned()),
+                filter_subject: "evt.content.render.>".to_owned(),
+                ack_policy: AckPolicy::None,
+                deliver_policy: DeliverPolicy::New,
+                ack_wait: Duration::from_secs(30),
+                ..pull::Config::default()
+            },
+            EVENTS,
+        )
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_extractor_identity_reads_and_acknowledges_cancels()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -184,14 +192,8 @@ async fn the_extractor_identity_reads_and_acknowledges_cancels()
             .await?;
     }
 
-    let publisher = harness.extractor().await?;
-    verify_bus_topology(&publisher, CAPTURE_DURABLE).await?;
-    let cancellation = CancellationToken::new();
-    let consumer = tokio::spawn({
-        let (publisher, pool) = (publisher.clone(), pool.clone());
-        let cancellation = cancellation.clone();
-        async move { run_cancel_consumer(&publisher, &pool, false, cancellation).await }
-    });
+    let bus = harness.extractor().await?;
+    let (readiness, tasks) = start_consumers(&bus, pool)?;
     wait_for(|| async {
         sqlx::query_scalar::<_, i64>("select count(*) from extractor.operation_cancels")
             .fetch_one(pool)
@@ -199,9 +201,8 @@ async fn the_extractor_identity_reads_and_acknowledges_cancels()
             .is_ok_and(|recorded| recorded == 1)
     })
     .await?;
-    cancellation.cancel();
-    let report = consumer.await??;
-    assert_eq!((report.applied, report.malformed), (1, 1));
+    assert!(readiness.is_ready(), "{:?}", readiness.components());
+    tasks.drain(Duration::from_secs(10)).await?;
     let mut durable = harness
         .admin
         .get_consumer_from_stream::<pull::Config, _, _>(CANCEL_DURABLE, COMMANDS)
@@ -219,13 +220,12 @@ async fn a_cancel_durable_that_gives_up_is_refused() -> Result<(), Box<dyn std::
         .delete_consumer_from_stream(CANCEL_DURABLE, COMMANDS)
         .await?;
     create_cancel_durable(&harness.admin, 12).await?;
-    let publisher = harness.extractor().await?;
-    let message = verify_bus_topology(&publisher, CAPTURE_DURABLE)
-        .await
-        .err()
-        .ok_or("a different durable must fail verification")?
-        .to_string();
-    assert!(message.contains(CANCEL_DURABLE), "{message}");
+    let database = TestDatabase::create().await?;
+    let bus = harness.extractor().await?;
+    let (readiness, tasks) = start_consumers(&bus, database.database.pool())?;
+    wait_for(|| async { down(&readiness) == [CANCEL_DURABLE] }).await?;
+    tasks.drain(Duration::from_secs(10)).await?;
+    database.cleanup().await?;
     Ok(())
 }
 
@@ -242,49 +242,31 @@ async fn the_extractor_identity_consumes_and_publishes_without_creating_topology
         .await?
         .await?;
 
-    let publisher = harness.extractor().await?;
-    let cancellation = CancellationToken::new();
-    let consumer = tokio::spawn({
-        let publisher = publisher.clone();
-        let pool = pool.clone();
-        let cancellation = cancellation.clone();
-        async move {
-            run_command_consumer(&publisher, &pool, CAPTURE_DURABLE, false, cancellation).await
-        }
-    });
+    let bus = harness.extractor().await?;
+    let (_, tasks) = start_consumers(&bus, pool)?;
     wait_for(|| async {
-        let applied: i64 = sqlx::query_scalar("select count(*) from extractor.inbox_events")
+        let applied: i64 = sqlx::query_scalar("select count(*) from extractor.inbox")
             .fetch_one(pool)
             .await
             .unwrap_or(0);
         applied == 1
     })
     .await?;
-    cancellation.cancel();
-    let report = consumer.await??;
-    assert_eq!(report.applied, 1);
+    tasks.drain(Duration::from_secs(10)).await?;
 
     // The queued report is the outbox row the capture itself produced; the document fact is the
     // other subject this identity may publish.
-    let command_id: uuid::Uuid =
-        sqlx::query_scalar("select command_id from extractor.inbox_events")
-            .fetch_one(pool)
-            .await?;
     sqlx::query(
-        "insert into extractor.outbox_events
-             (outbox_id, message_id, causation_command_id, operation_id, subject, payload,
-              enqueued_at, next_attempt_at)
-         values ($1, $2, $3, $4, 'evt.content.document.extracted.v1', '{\"probe\": true}'::jsonb,
-                 now(), now())",
+        "insert into extractor.outbox (message_id, subject, payload)
+         values ($1, 'evt.content.document.extracted.v1', '{\"probe\": true}'::jsonb)",
     )
     .bind(uuid::Uuid::now_v7())
-    .bind(uuid::Uuid::now_v7())
-    .bind(command_id)
-    .bind(capture.operation_id)
     .execute(pool)
     .await?;
-    let outbox = run_outbox_once(pool, &publisher, "authorized-bus-test", 10).await?;
-    assert_eq!((outbox.claimed, outbox.published, outbox.failed), (2, 2, 0));
+    let report = relay(pool, bus.client(), Duration::from_secs(1), 10)?
+        .pass(&CancellationToken::new())
+        .await?;
+    assert_eq!((report.published, report.failed), (2, 0));
 
     let mut events = harness.admin.get_stream(EVENTS).await?;
     assert_eq!(events.info().await?.state.messages, 2);
@@ -523,8 +505,8 @@ async fn the_broker_refuses_everything_outside_the_stanza() -> Result<(), Box<dy
     let publisher = harness.extractor().await?;
 
     // Another producer's fact is refused: a denied publish never receives an acknowledgement.
-    let foreign = publisher
-        .publish("evt.social.source.captured.v1", b"{}", "refused-1")
+    let foreign = NatsPublisher::new(publisher.client().clone())
+        .publish("evt.social.source.captured.v1", "refused-1", b"{}".to_vec())
         .await;
     assert!(
         foreign.is_err(),
@@ -578,57 +560,62 @@ async fn the_broker_refuses_everything_outside_the_stanza() -> Result<(), Box<dy
 }
 
 #[tokio::test]
-async fn a_missing_or_different_durable_is_reported_and_never_created()
+async fn a_missing_or_different_durable_withdraws_readiness_and_is_never_created()
 -> Result<(), Box<dyn std::error::Error>> {
     // Streams exist, the durables do not: Edge has not started yet.
     let harness = Harness::start(false).await?;
-    let publisher = harness.extractor().await?;
+    let bus = harness.extractor().await?;
     let database = TestDatabase::create().await?;
+    let (readiness, tasks) = start_consumers(&bus, database.database.pool())?;
+    let durables = [CAPTURE_DURABLE, CANCEL_DURABLE, RENDER_AWAITS_DURABLE];
+    wait_for(|| async {
+        readiness
+            .components()
+            .iter()
+            .all(|(_, state)| *state == ComponentState::Down("restarting"))
+    })
+    .await?;
+    for (durable, stream) in durables.into_iter().zip([COMMANDS, COMMANDS, EVENTS]) {
+        assert!(
+            harness
+                .admin
+                .get_consumer_from_stream::<pull::Config, _, _>(durable, stream)
+                .await
+                .is_err(),
+            "the extractor must not have created {durable}"
+        );
+    }
 
-    let verification = verify_bus_topology(&publisher, CAPTURE_DURABLE).await;
-    let message = verification
-        .err()
-        .ok_or("a missing durable must fail verification")?
-        .to_string();
-    assert!(message.contains(CAPTURE_DURABLE), "{message}");
-    assert!(message.contains("ratatoskr-edge"), "{message}");
-    let consumed = run_command_consumer(
-        &publisher,
-        database.database.pool(),
-        CAPTURE_DURABLE,
-        false,
-        CancellationToken::new(),
-    )
-    .await;
-    assert!(
-        consumed.is_err(),
-        "a missing durable must stop the consumer"
-    );
-    assert!(
-        harness
-            .admin
-            .get_consumer_from_stream::<pull::Config, _, _>(CAPTURE_DURABLE, COMMANDS)
-            .await
-            .is_err(),
-        "the extractor must not have created the durable"
-    );
-
-    // A durable that differs from the specification (ack wait) is refused as well.
+    // Edge creates them later, one with a different wait. Only that one stays down.
     create_capture_durable(&harness.admin, Duration::from_mins(2)).await?;
-    let consumed = run_command_consumer(
-        &publisher,
-        database.database.pool(),
-        CAPTURE_DURABLE,
-        false,
-        CancellationToken::new(),
-    )
-    .await;
-    assert!(
-        consumed.is_err(),
-        "a mismatched durable must stop the consumer"
-    );
+    create_cancel_durable(&harness.admin, -1).await?;
+    create_render_awaits_durable(&harness.admin).await?;
+    wait_for(|| async { down(&readiness) == [CAPTURE_DURABLE] }).await?;
+    tasks.drain(Duration::from_secs(10)).await?;
     database.cleanup().await?;
     Ok(())
+}
+
+/// Starts what the service reads from the bus, as `main` does.
+fn start_consumers(
+    bus: &BusConnection,
+    pool: &sqlx::PgPool,
+) -> Result<(Readiness, Supervisor), sqlx::Error> {
+    let readiness = Readiness::new();
+    let mut tasks = Supervisor::new(readiness.clone(), CancellationToken::new());
+    spawn_consumers(&mut tasks, bus, pool, CAPTURE_DURABLE)?;
+    spawn_render_awaits_check(&mut tasks, bus);
+    Ok((readiness, tasks))
+}
+
+/// The components that are not ready.
+fn down(readiness: &Readiness) -> Vec<String> {
+    readiness
+        .components()
+        .into_iter()
+        .filter(|(_, state)| *state != ComponentState::Ready)
+        .map(|(name, _)| name)
+        .collect()
 }
 
 async fn wait_for<F, Fut>(mut condition: F) -> Result<(), Box<dyn std::error::Error>>

@@ -37,6 +37,9 @@ pub struct Worker {
     pub bus: RenderBus,
     /// Shutdown gate of the process.
     pub admission: AdmissionController,
+    /// The memory of all parsers. It belongs to the process and not to one call of [`Worker::run`]:
+    /// a parser thread cannot be stopped, so it can outlive the call that started it.
+    pub memory: MemoryBudget,
     /// Validated process configuration.
     pub config: ExtractorConfig,
 }
@@ -51,10 +54,9 @@ impl Worker {
     /// The other runs may still finish within the shutdown grace period.
     pub async fn run(self, cancellation: CancellationToken) -> Result<(), ProcessError> {
         let grace = Duration::from_secs(self.config.shutdown.grace_seconds);
-        let memory = MemoryBudget::new(self.config.worker.memory_budget_bytes);
         let worker = Arc::new(self);
         let mut runs = JoinSet::new();
-        let result = worker.claim_until(&cancellation, &memory, &mut runs).await;
+        let result = worker.claim_until(&cancellation, &mut runs).await;
         if result.is_err() {
             // No shutdown runs yet, so nothing else bounds this wait.
             let _ = tokio::time::timeout(grace, drain(&mut runs)).await;
@@ -66,7 +68,6 @@ impl Worker {
     async fn claim_until(
         self: &Arc<Self>,
         cancellation: &CancellationToken,
-        memory: &MemoryBudget,
         runs: &mut JoinSet<Result<(), ProcessError>>,
     ) -> Result<(), ProcessError> {
         let limit = self.config.worker.max_parallel_runs;
@@ -88,8 +89,7 @@ impl Worker {
                             break;
                         };
                         let worker = Arc::clone(self);
-                        let memory = memory.clone();
-                        runs.spawn(async move { worker.process(permit, &memory, &run).await });
+                        runs.spawn(async move { worker.process(permit, &run).await });
                     }
                 }
             }
@@ -108,12 +108,7 @@ impl Worker {
 
     /// Runs one claimed run until it ends, its owner cancels it, or shutdown gives it up. A run that
     /// is given up keeps its lease and is claimed again after it expires.
-    async fn process(
-        &self,
-        permit: AdmissionPermit,
-        memory: &MemoryBudget,
-        run: &QueuedRun,
-    ) -> Result<(), ProcessError> {
+    async fn process(&self, permit: AdmissionPermit, run: &QueuedRun) -> Result<(), ProcessError> {
         if cancellation_requested(&self.pool, run.run_id).await? {
             return self.end_cancelled(run).await;
         }
@@ -135,7 +130,7 @@ impl Worker {
                 &self.config.render,
                 &self.config.youtube,
                 &self.bus,
-                memory,
+                &self.memory,
                 run,
             )) => return result,
         }

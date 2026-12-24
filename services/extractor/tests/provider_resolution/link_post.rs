@@ -81,7 +81,7 @@ async fn hn_link_post_completes_from_resolved_article() -> Result<(), Box<dyn st
         "select r.status, r.last_error_class,
             (select count(*) from extractor.candidates c where c.run_id = r.run_id and c.selected and c.strategy = 'hacker_news_item'),
             (select count(*) from extractor.artifacts a where a.run_id = r.run_id and a.kind = 'document_ir'),
-            (select count(*) from extractor.outbox_events o where o.subject = 'evt.content.document.extracted.v1')
+            (select count(*) from extractor.outbox o where o.subject = 'evt.content.document.extracted.v1')
            from extractor.extraction_runs r where r.run_id = $1",
     ).bind(run.run_id).fetch_one(pool).await?;
     assert_eq!(baseline.0, "succeeded");

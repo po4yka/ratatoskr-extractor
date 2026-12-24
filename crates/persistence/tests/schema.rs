@@ -27,10 +27,10 @@ async fn owned_schema_applies_once_with_all_item_six_tables()
             "candidates",
             "extraction_runs",
             "fetches",
-            "inbox_events",
+            "inbox",
             "media_archives",
             "operation_cancels",
-            "outbox_events",
+            "outbox",
             "provider_resolutions",
             "render_budgets",
             "sources",
@@ -159,21 +159,12 @@ async fn insert_run(
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     let command = uuid::Uuid::now_v7();
     sqlx::query(
-        "insert into extractor.inbox_events
-             (command_id, subject, command_type, producer, received_at)
-         values ($1, 'cmd.content.capture.requested.v1', 'content.capture.requested.v1',
-                 'ratatoskr-platform', now())",
-    )
-    .bind(command)
-    .execute(database.database.pool())
-    .await?;
-    sqlx::query(
         "insert into extractor.extraction_runs
              (run_id, command_id, operation_id, owner_id, correlation_id, source_id,
               status, policy_version, normalizer_version, parser_version, queued_at,
-              blob_owner, blob_media_type, blob_length_bytes)
+              blob_owner, blob_media_type, blob_length_bytes, producer)
          values ($1, $2, $3, $4, 'operation:x', $5, 'queued', 'p', 'n', 'v', now(),
-                 $6, $7, $8)",
+                 $6, $7, $8, 'ratatoskr-platform')",
     )
     .bind(uuid::Uuid::now_v7())
     .bind(command)

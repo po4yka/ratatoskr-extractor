@@ -22,6 +22,8 @@ pub use youtube_media::{
 };
 pub use youtube_pipeline::complete_youtube_for_test;
 
+use std::fmt::Write as _;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -30,6 +32,7 @@ use axum::Router;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
+use ratatoskr_service_runtime::{ComponentState, Readiness};
 use tokio_util::sync::CancellationToken;
 
 const STARTING: u8 = 0;
@@ -40,15 +43,16 @@ const DRAINING: u8 = 2;
 #[derive(Debug, Clone)]
 pub struct RuntimeHealth {
     state: Arc<AtomicU8>,
-    dependencies_healthy: Arc<AtomicBool>,
-    publisher_healthy: Arc<AtomicBool>,
+    readiness: Readiness,
 }
 
 #[derive(Clone)]
 struct AdminState {
     health: RuntimeHealth,
-    render_metrics: Arc<dyn Fn() -> String + Send + Sync>,
+    render_metrics: Arc<RenderMetrics>,
 }
+
+type RenderMetrics = dyn Fn() -> Pin<Box<dyn Future<Output = String> + Send>> + Send + Sync;
 
 /// Shared admission gate for extractor operations.
 #[derive(Debug, Clone)]
@@ -85,32 +89,20 @@ pub struct ShutdownCoordinator {
 pub struct AdmissionError;
 
 impl RuntimeHealth {
-    /// Creates a process that is live but not ready.
+    /// Creates a process that is live but not ready. After the startup it is ready while every
+    /// component of `readiness` is.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(readiness: Readiness) -> Self {
         Self {
             state: Arc::new(AtomicU8::new(STARTING)),
-            dependencies_healthy: Arc::new(AtomicBool::new(false)),
-            publisher_healthy: Arc::new(AtomicBool::new(true)),
+            readiness,
         }
     }
 
-    /// Marks startup as complete.
+    /// Marks startup as complete: every background task is registered as a component.
     pub fn mark_ready(&self) {
-        self.dependencies_healthy.store(true, Ordering::Release);
         // Ordering: publish completed startup before readiness becomes observable.
         self.state.store(READY, Ordering::Release);
-    }
-
-    /// Updates live `PostgreSQL` and NATS readiness.
-    pub fn mark_dependencies_healthy(&self, healthy: bool) {
-        self.dependencies_healthy.store(healthy, Ordering::Release);
-    }
-
-    /// Records whether the outbox relay can publish what it holds. It is separate from the
-    /// dependency probe so a healthy database check cannot overwrite a refusing publisher.
-    pub fn mark_publisher_healthy(&self, healthy: bool) {
-        self.publisher_healthy.store(healthy, Ordering::Release);
     }
 
     /// Starts drain and makes readiness fail.
@@ -121,15 +113,19 @@ impl RuntimeHealth {
 
     fn is_ready(&self) -> bool {
         // Ordering: pair with startup and drain publication stores.
-        self.state.load(Ordering::Acquire) == READY
-            && self.dependencies_healthy.load(Ordering::Acquire)
-            && self.publisher_healthy.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) == READY && self.readiness.is_ready()
     }
-}
 
-impl Default for RuntimeHealth {
-    fn default() -> Self {
-        Self::new()
+    /// Names the components that are down. The reasons are fixed classes without private content.
+    fn describe(&self) -> String {
+        let mut text = "not ready".to_owned();
+        for (name, state) in self.readiness.components() {
+            if let ComponentState::Down(reason) = state {
+                // Writing to a string cannot fail.
+                let _ = write!(text, "\n{name}: {reason}");
+            }
+        }
+        text
     }
 }
 
@@ -261,13 +257,14 @@ impl ShutdownCoordinator {
 }
 
 /// Builds the isolated operator router.
-pub fn admin_router(
-    health: RuntimeHealth,
-    metrics_renderer: impl Fn() -> String + Send + Sync + 'static,
-) -> Router {
+pub fn admin_router<F, R>(health: RuntimeHealth, metrics_text: F) -> Router
+where
+    F: Fn() -> R + Send + Sync + 'static,
+    R: Future<Output = String> + Send + 'static,
+{
     let state = AdminState {
         health,
-        render_metrics: Arc::new(metrics_renderer),
+        render_metrics: Arc::new(move || Box::pin(metrics_text())),
     };
     Router::new()
         .route("/health/live", get(live))
@@ -277,22 +274,40 @@ pub fn admin_router(
         .with_state(state)
 }
 
+/// The gauges of the outbox in the Prometheus text format. They are counted in the database at each
+/// request, so a restart does not reset them. When the database does not answer they are absent.
+pub async fn outbox_metrics(pool: &sqlx::PgPool) -> String {
+    match extractor_eventing::outbox_stats(pool).await {
+        Ok(stats) => format!(
+            "# TYPE ratatoskr_extractor_outbox_pending gauge\n\
+             ratatoskr_extractor_outbox_pending {}\n\
+             # TYPE ratatoskr_extractor_outbox_undeliverable gauge\n\
+             ratatoskr_extractor_outbox_undeliverable {}\n",
+            stats.pending, stats.undeliverable
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "the outbox could not be counted");
+            String::new()
+        }
+    }
+}
+
 async fn live() -> impl IntoResponse {
     no_store(StatusCode::OK, "live")
 }
 
 async fn ready(axum::extract::State(state): axum::extract::State<AdminState>) -> impl IntoResponse {
     if state.health.is_ready() {
-        no_store(StatusCode::OK, "ready")
+        no_store(StatusCode::OK, "ready".to_owned())
     } else {
-        no_store(StatusCode::SERVICE_UNAVAILABLE, "not ready")
+        no_store(StatusCode::SERVICE_UNAVAILABLE, state.health.describe())
     }
 }
 
 async fn render_metrics(
     axum::extract::State(state): axum::extract::State<AdminState>,
 ) -> impl IntoResponse {
-    no_store(StatusCode::OK, (state.render_metrics)())
+    no_store(StatusCode::OK, (state.render_metrics)().await)
 }
 
 async fn version() -> impl IntoResponse {

@@ -101,7 +101,7 @@ async fn commands_are_consumed_once_and_deduped() -> Result<(), Box<dyn std::err
         })
         .await?;
     command_stream.purge().await?;
-    let events_publisher = extractor_eventing::NatsPublisher::connect(&nats_url()).await?;
+    let events_publisher = extractor_eventing::BusConnection::connect(&nats_url()).await?;
     events_publisher.ensure_event_stream().await?;
     ensure_render_stream(&context, &settings.completions_bucket).await?;
 
@@ -231,7 +231,7 @@ async fn consumer_exits_after_the_configured_job_count() -> Result<(), Box<dyn s
         provision_topology: true,
     };
     provision_fresh_stream(&context).await?;
-    let events_publisher = extractor_eventing::NatsPublisher::connect(&nats_url()).await?;
+    let events_publisher = extractor_eventing::BusConnection::connect(&nats_url()).await?;
     events_publisher.ensure_event_stream().await?;
     ensure_render_stream(&context, &settings.completions_bucket).await?;
 
@@ -298,7 +298,7 @@ async fn failed_jobs_count_toward_recycling() -> Result<(), Box<dyn std::error::
         provision_topology: true,
     };
     provision_fresh_stream(&context).await?;
-    let events_publisher = extractor_eventing::NatsPublisher::connect(&nats_url()).await?;
+    let events_publisher = extractor_eventing::BusConnection::connect(&nats_url()).await?;
     events_publisher.ensure_event_stream().await?;
     ensure_render_stream(&context, &settings.completions_bucket).await?;
 

@@ -32,8 +32,8 @@ async fn status(pool: &sqlx::PgPool) -> Result<String, sqlx::Error> {
 /// Statuses of all operation reports, in the order in which they were enqueued.
 async fn reports(pool: &sqlx::PgPool) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let payloads: Vec<serde_json::Value> = sqlx::query_scalar(
-        "select payload from extractor.outbox_events
-          where subject = 'evt.platform.operation.reported.v1' order by enqueued_at, outbox_id",
+        "select payload from extractor.outbox
+          where subject = 'evt.platform.operation.reported.v1' order by position",
     )
     .fetch_all(pool)
     .await?;

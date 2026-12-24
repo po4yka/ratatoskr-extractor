@@ -22,27 +22,14 @@ create table extractor.sources (
     unique (owner_id, normalized_url)
 );
 
-create table extractor.inbox_events (
-    command_id    uuid        primary key,
-    subject       text        not null,
-    command_type  text        not null,
-    producer      text        not null,
-    received_at   timestamptz not null,
-    applied_at    timestamptz,
-    outcome       text,
-    constraint inbox_subject_is_capture_requested check (subject = 'cmd.content.capture.requested.v1'),
-    constraint inbox_command_type_is_capture_requested check (command_type = 'content.capture.requested.v1'),
-    constraint inbox_producer_is_bounded check (length(producer) between 1 and 64),
-    constraint inbox_outcome_matches_completion check ((outcome is not null) = (applied_at is not null)),
-    constraint inbox_outcome_is_known check (outcome is null or outcome in ('applied', 'duplicate', 'rejected'))
-);
-
 create table extractor.extraction_runs (
     run_id              uuid        primary key,
-    command_id          uuid        not null unique references extractor.inbox_events (command_id),
+    command_id          uuid        not null unique,
     operation_id        uuid        not null,
     owner_id            uuid        not null,
     correlation_id      text        not null,
+    -- The service that sent the command. It decides whether the operation goes on after the run.
+    producer            text        not null,
     source_id           uuid        not null references extractor.sources (source_id),
     status              text        not null,
     policy_version      text        not null,
@@ -60,6 +47,7 @@ create table extractor.extraction_runs (
     blob_owner          text,
     blob_media_type     text,
     blob_length_bytes   bigint,
+    constraint extraction_run_producer_is_bounded check (length(producer) between 1 and 64),
     constraint extraction_run_status_is_known check (status in ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
     constraint extraction_run_times_match_status check ((status = 'cancelled' or (started_at is not null) = (status in ('running', 'succeeded', 'failed'))) and (completed_at is not null) = (status in ('succeeded', 'failed', 'cancelled'))),
     constraint extraction_run_error_is_safe check (last_error_class is null or length(last_error_class) between 1 and 64),
@@ -170,31 +158,54 @@ create table extractor.provider_resolutions (
     constraint provider_resolution_kind_is_known check (kind in ('provider_attempt', 'resolved_target', 'html_fallback', 'render_policy'))
 );
 
-create table extractor.outbox_events (
-    outbox_id             uuid        primary key,
-    message_id            uuid        not null unique,
-    causation_command_id  uuid        not null references extractor.inbox_events (command_id),
-    operation_id          uuid        not null,
-    subject               text        not null,
-    payload               jsonb       not null,
-    enqueued_at           timestamptz not null,
-    next_attempt_at       timestamptz not null,
-    attempts              integer     not null default 0,
-    claimed_until         timestamptz,
-    claimed_by            text,
-    published_at          timestamptz,
-    dead_lettered_at      timestamptz,
-    last_error            text,
-    constraint outbox_subject_is_known check (subject in ('evt.content.document.extracted.v1', 'evt.platform.operation.reported.v1')),
-    constraint outbox_payload_is_an_object check (jsonb_typeof(payload) = 'object'),
-    constraint outbox_attempts_is_non_negative check (attempts >= 0),
-    constraint outbox_claim_is_whole check ((claimed_until is null) = (claimed_by is null)),
-    constraint outbox_claimed_by_is_bounded check (claimed_by is null or length(claimed_by) between 1 and 64),
-    constraint outbox_last_error_is_safe check (last_error is null or (length(last_error) <= 512 and last_error !~ '[\r\n]')),
-    constraint outbox_terminal_state_is_exclusive check (not (published_at is not null and dead_lettered_at is not null))
+-- The outbox and the inbox belong to the crate ratatoskr-service-runtime, which reads, writes and
+-- deletes their rows. A test compares them with its definition. No other table may refer to them.
+create table extractor.outbox (
+    message_id       uuid        primary key,
+    position         bigint      generated always as identity,
+    subject          text        not null,
+    payload          jsonb       not null,
+    enqueued_at      timestamptz not null default clock_timestamp(),
+    attempt_count    integer     not null default 0,
+    next_attempt_at  timestamptz not null default clock_timestamp(),
+    claimed_by       uuid,
+    claimed_until    timestamptz,
+    published_at     timestamptz,
+    stream_sequence  bigint,
+    last_error       text,
+    undeliverable_at timestamptz,
+
+    constraint outbox_subject_is_a_message_subject
+        check (subject ~ '^(cmd|evt)(\.[a-z][a-z0-9_-]*){2,}\.v[1-9][0-9]*$'),
+    constraint outbox_subject_is_known
+        check (subject in ('evt.content.document.extracted.v1', 'evt.platform.operation.reported.v1')),
+    constraint outbox_payload_is_an_object
+        check (jsonb_typeof(payload) = 'object'),
+    constraint outbox_attempt_count_is_not_negative
+        check (attempt_count >= 0),
+    constraint outbox_claim_is_whole
+        check ((claimed_by is null) = (claimed_until is null)),
+    constraint outbox_last_error_is_a_class
+        check (last_error ~ '^[a-z][a-z0-9_]{0,63}$'),
+    constraint outbox_has_one_final_state
+        check (published_at is null or undeliverable_at is null)
 );
 
-create index outbox_events_due_idx on extractor.outbox_events (next_attempt_at, enqueued_at) where published_at is null and dead_lettered_at is null;
+create index outbox_unpublished_idx on extractor.outbox (position)
+    where published_at is null and undeliverable_at is null;
+
+create table extractor.inbox (
+    consumer    text        not null,
+    message_id  uuid        not null,
+    subject     text        not null,
+    outcome     text        not null,
+    consumed_at timestamptz not null default clock_timestamp(),
+
+    constraint inbox_message_is_consumed_once
+        primary key (consumer, message_id),
+    constraint inbox_outcome_is_known
+        check (outcome in ('applied', 'skipped', 'rejected'))
+);
 
 create table extractor.render_budgets (
     utc_day    date    primary key,
