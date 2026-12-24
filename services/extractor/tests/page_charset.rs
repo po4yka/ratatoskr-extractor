@@ -61,7 +61,7 @@ async fn assert_readable(classification: &str) -> Result<(), Box<dyn std::error:
         pool,
         &fetcher,
         &store,
-        &store,
+        &extractor_service::PeerBlobs::new(&config.blobs)?,
         &config.parser,
         &config.pdf,
         &config.providers,

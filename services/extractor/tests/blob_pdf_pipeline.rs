@@ -1,4 +1,4 @@
-//! Telegram-owned PDF blobs through the extractor pipeline (XR-021 CONTRACTS.md S11).
+//! PDF blobs of the Telegram service and of Platform through the extractor pipeline (XR-021 CONTRACTS.md S11).
 
 use async_nats::jetstream;
 use extractor_blob_store::BlobStore;
@@ -18,11 +18,12 @@ const SUBJECT: &str = "cmd.content.capture.requested.v1";
 const TEXT_PDF: &[u8] = include_bytes!("../../../crates/pdf/tests/fixtures/text-two-pages.pdf");
 const NO_TEXT_PDF: &[u8] = include_bytes!("../../../crates/pdf/tests/fixtures/no-text-layer.pdf");
 
-/// One database, an extractor store, and the Telegram service's blob root, all temporary.
+/// One database, an extractor store, and the blob roots of both peer services, all temporary.
 struct Fixture {
     database: TestDatabase,
     extractor_root: TemporaryBlobRoot,
     telegram_root: TemporaryBlobRoot,
+    platform_root: TemporaryBlobRoot,
 }
 
 impl Fixture {
@@ -31,6 +32,7 @@ impl Fixture {
             database: TestDatabase::create().await?,
             extractor_root: TemporaryBlobRoot::create().await?,
             telegram_root: TemporaryBlobRoot::create().await?,
+            platform_root: TemporaryBlobRoot::create().await?,
         })
     }
 
@@ -40,6 +42,18 @@ impl Fixture {
 
     fn telegram_store(&self) -> Result<BlobStore, Box<dyn std::error::Error>> {
         Ok(BlobStore::new(self.telegram_root.path()).with_owner("ratatoskr-telegram")?)
+    }
+
+    /// Stores `bytes` the way Platform does and returns the reference it would send.
+    async fn platform_blob(
+        &self,
+        bytes: &'static [u8],
+    ) -> Result<BlobRef, Box<dyn std::error::Error>> {
+        let bytes = stream::iter([Ok::<_, std::io::Error>(bytes::Bytes::from_static(bytes))]);
+        Ok(BlobStore::new(self.platform_root.path())
+            .with_owner("ratatoskr-platform")?
+            .store("application/pdf", bytes)
+            .await?)
     }
 
     /// Stores `bytes` the way the Telegram service does and returns the reference it would send.
@@ -101,8 +115,10 @@ impl Fixture {
     async fn process_with(
         &self,
         run: &QueuedRun,
-        config: ExtractorConfig,
+        mut config: ExtractorConfig,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        config.blobs.telegram_root = self.telegram_root.path().to_path_buf();
+        config.blobs.platform_root = self.platform_root.path().to_path_buf();
         let store = self.extractor_store();
         let fetcher = SafeFetcher::new_for_test(config.fetch.clone(), store.clone())?;
         let bus = RenderBus::new(
@@ -113,7 +129,7 @@ impl Fixture {
             self.database.database.pool(),
             &fetcher,
             &store,
-            &self.telegram_store()?,
+            &extractor_service::PeerBlobs::new(&config.blobs)?,
             &config.parser,
             &config.pdf,
             &config.providers,
@@ -211,6 +227,96 @@ async fn blob_pdf_run_completes_end_to_end() -> Result<(), Box<dyn std::error::E
         .extractor_store()
         .verify(&provenance.source_blob)
         .await?;
+    fixture.database.cleanup().await?;
+    Ok(())
+}
+
+/// Only Platform has the file, so the run passes only when the owner selects the root.
+#[tokio::test]
+async fn a_blob_of_platform_is_read_from_the_platform_root()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::create().await?;
+    let peer = fixture.platform_blob(TEXT_PDF).await?;
+    let run = fixture.lease(&peer).await?;
+    let elsewhere = fixture
+        .lease(&BlobRef {
+            owner_service: ratatoskr_identifiers::BlobOwner::parse("ratatoskr-telegram")?,
+            ..peer
+        })
+        .await?;
+
+    Box::pin(fixture.process(&run)).await?;
+    Box::pin(fixture.process(&elsewhere)).await?;
+
+    assert_eq!(fixture.outcome(&run).await?, ("succeeded".to_owned(), None));
+    assert_eq!(
+        fixture.outcome(&elsewhere).await?,
+        ("failed".to_owned(), Some("blob_missing".to_owned())),
+        "one owner's reference must not reach the bytes of the other"
+    );
+    fixture.database.cleanup().await?;
+    Ok(())
+}
+
+/// A host without file uploads has no Platform root.
+#[tokio::test]
+async fn an_absent_platform_root_fails_only_the_capture_that_names_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::create().await?;
+    let uploaded = fixture.platform_blob(TEXT_PDF).await?;
+    let sent = fixture.telegram_blob("application/pdf", TEXT_PDF).await?;
+    tokio::fs::remove_dir_all(fixture.platform_root.path()).await?;
+
+    let failed = fixture.lease(&uploaded).await?;
+    Box::pin(fixture.process(&failed)).await?;
+    let succeeded = fixture.lease(&sent).await?;
+    Box::pin(fixture.process(&succeeded)).await?;
+
+    assert_eq!(
+        fixture.outcome(&failed).await?,
+        ("failed".to_owned(), Some("blob_missing".to_owned()))
+    );
+    assert_eq!(
+        fixture.outcome(&succeeded).await?,
+        ("succeeded".to_owned(), None)
+    );
+    assert!(
+        !fixture.platform_root.path().exists(),
+        "the extractor never creates a peer root"
+    );
+    fixture.database.cleanup().await?;
+    Ok(())
+}
+
+/// The channel through which a file came is not part of its identity.
+#[tokio::test]
+async fn the_same_file_from_both_services_is_one_document() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = Fixture::create().await?;
+    let pool = fixture.database.database.pool();
+    let user = uuid::Uuid::now_v7();
+    for peer in [
+        fixture.telegram_blob("application/pdf", TEXT_PDF).await?,
+        fixture.platform_blob(TEXT_PDF).await?,
+    ] {
+        fixture.queue(user, &peer).await?;
+        let run = fixture.claim().await?;
+        Box::pin(fixture.process(&run)).await?;
+        assert_eq!(fixture.outcome(&run).await?, ("succeeded".to_owned(), None));
+    }
+
+    let documents: Vec<serde_json::Value> = sqlx::query_scalar(
+        "select payload->'payload' from extractor.outbox
+          where subject = 'evt.content.document.extracted.v1' order by position",
+    )
+    .fetch_all(pool)
+    .await?;
+    let [first, second] = documents.as_slice() else {
+        return Err("each capture must publish its document".into());
+    };
+    assert!(first.pointer("/document/document_id").is_some());
+    assert_eq!(first.get("document"), second.get("document"));
+    assert_eq!(first.get("document_blob"), second.get("document_blob"));
     fixture.database.cleanup().await?;
     Ok(())
 }

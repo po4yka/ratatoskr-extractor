@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::memory::MemoryBudget;
 use crate::pipeline::count_completion;
-use crate::{AdmissionController, AdmissionPermit, ProcessError, process_run};
+use crate::{AdmissionController, AdmissionPermit, PeerBlobs, ProcessError, process_run};
 
 /// Name under which this service leases runs.
 const CLAIMED_BY: &str = "extractor";
@@ -31,8 +31,8 @@ pub struct Worker {
     pub fetcher: SafeFetcher,
     /// The extractor's own artifact store.
     pub store: BlobStore,
-    /// The Telegram service's store, read only.
-    pub telegram: BlobStore,
+    /// The stores of the services that may send blobs, read only.
+    pub peers: PeerBlobs,
     /// Render requests to the browser worker.
     pub bus: RenderBus,
     /// Shutdown gate of the process.
@@ -123,7 +123,7 @@ impl Worker {
                 &self.pool,
                 &self.fetcher,
                 &self.store,
-                &self.telegram,
+                &self.peers,
                 &self.config.parser,
                 &self.config.pdf,
                 &self.config.providers,

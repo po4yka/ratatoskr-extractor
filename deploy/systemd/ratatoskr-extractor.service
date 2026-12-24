@@ -56,10 +56,14 @@ UMask=0077
 # `ratatoskr` is the shared group of every Ratatoskr unit: /etc/ratatoskr is 0750 root:ratatoskr and
 # /mnt/nvme/ratatoskr/logs 0770 root:ratatoskr (ratatoskr-platform deploy/README.md step 1), so
 # without it this process cannot reach its own nkey seed. `Group=` sets the primary group only.
-# `ratatoskr-telegram-blobs` is the read-only group of the Telegram blob root.
-SupplementaryGroups=ratatoskr ratatoskr-telegram-blobs
+# `ratatoskr-telegram-blobs` and `ratatoskr-platform-blobs` are the read-only groups of the two peer
+# blob roots. systemd refuses to start the unit (216/GROUP) while one of these groups does not exist,
+# also on a host without file uploads.
+SupplementaryGroups=ratatoskr ratatoskr-telegram-blobs ratatoskr-platform-blobs
 ReadWritePaths=/mnt/nvme/ratatoskr/blobs/ratatoskr-extractor
 ReadOnlyPaths=/etc/ratatoskr/extractor.nkey /mnt/nvme/ratatoskr/blobs/ratatoskr-telegram
+# `-`: a host without file uploads has no such directory.
+ReadOnlyPaths=-/mnt/nvme/ratatoskr/blobs/ratatoskr-platform
 
 [Install]
 WantedBy=ratatoskr.target

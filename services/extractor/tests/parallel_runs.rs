@@ -13,7 +13,9 @@ use extractor_core::ExtractorConfig;
 use extractor_eventing::RenderBus;
 use extractor_persistence::test_support::TestDatabase;
 use extractor_safe_fetch::SafeFetcher;
-use extractor_service::{AdmissionController, MemoryBudget, ProcessError, RunMemory, Worker};
+use extractor_service::{
+    AdmissionController, MemoryBudget, PeerBlobs, ProcessError, RunMemory, Worker,
+};
 use extractor_test_support::{ScriptedResponse, ScriptedServer, TemporaryBlobRoot};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -48,8 +50,8 @@ impl Fixture {
         let worker = Worker {
             pool: database.database.pool().clone(),
             fetcher: SafeFetcher::new_for_test(config.fetch.clone(), store.clone())?,
-            store: store.clone(),
-            telegram: store,
+            store,
+            peers: PeerBlobs::new(&config.blobs)?,
             bus: RenderBus::new(
                 jetstream::new(async_nats::connect(&nats_url()).await?),
                 true,
@@ -211,7 +213,7 @@ async fn a_page_is_not_parsed_before_its_memory_is_free() -> TestResult {
         pool,
         fetcher,
         store,
-        telegram,
+        peers,
         bus,
         config,
         ..
@@ -220,7 +222,7 @@ async fn a_page_is_not_parsed_before_its_memory_is_free() -> TestResult {
         pool,
         fetcher,
         store,
-        telegram,
+        peers,
         &config.parser,
         &config.pdf,
         &config.providers,

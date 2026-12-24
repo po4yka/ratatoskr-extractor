@@ -538,7 +538,7 @@ async fn process_pdf_run(
         pool,
         fetcher,
         store,
-        store,
+        &extractor_service::PeerBlobs::new(&config.blobs)?,
         &config.parser,
         &config.pdf,
         &config.providers,

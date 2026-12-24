@@ -7,7 +7,7 @@ The Rust workspace implements every item in `docs/IMPLEMENTATION_PLAN.md`: found
 parse-once HTML candidates, deterministic quality selection, Document IR, PostgreSQL/JetStream
 inbox/outbox integration, direct PDF extraction, the Hacker News and Reddit provider adapters with
 link-post resolution, the YouTube transcript adapter with gated media archival, PDF captures from the
-Telegram blob store, the isolated browser worker whose escalation runs through one gated policy
+Telegram and Platform blob stores, the isolated browser worker whose escalation runs through one gated policy
 (`render.enabled`, `render.allowed_hosts`, `render.max_escalations_per_day`), and the offline golden
 corpus/fuzzing/performance evidence.
 PDFs without a text layer degrade explicitly; OCR stays out of scope. Delegated platform routes

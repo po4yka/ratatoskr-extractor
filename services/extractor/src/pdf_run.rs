@@ -14,6 +14,7 @@ use ratatoskr_identifiers::BlobRef;
 
 use crate::ProcessError;
 use crate::memory::RunMemory;
+use crate::peer_blobs::PeerBlobs;
 use crate::pipeline::{completed_fetch, count_completion};
 
 /// Completes one run whose verified bytes are a PDF document.
@@ -55,7 +56,7 @@ pub(crate) async fn complete_pdf(
 pub(crate) async fn complete_blob_pdf(
     pool: &sqlx::PgPool,
     store: &BlobStore,
-    telegram: &BlobStore,
+    peers: &PeerBlobs,
     pdf: &PdfConfig,
     memory: &RunMemory,
     run: &extractor_eventing::QueuedRun,
@@ -64,7 +65,7 @@ pub(crate) async fn complete_blob_pdf(
     if blob.media_type.as_str() != "application/pdf" {
         return fail_blob_run(pool, run, "unsupported_media").await;
     }
-    let peer_path = match telegram.verify(blob).await {
+    let peer_path = match peers.verify(blob).await {
         Ok(path) => path,
         Err(error) => {
             tracing::warn!(run_id = %run.run_id, error = %error, "peer blob verification failed");

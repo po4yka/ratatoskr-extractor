@@ -353,9 +353,9 @@ async fn url_source(
 }
 
 /// Records a peer-owned blob as a source and returns the command's claim for its run. The address
-/// is the content-addressed URN, so the same owner re-sending the same bytes reuses one source row,
-/// which therefore keeps only the digest identity; the owner, media type and length of each command
-/// travel on the run it queues. The URL normalizer and the SSRF policy do not apply because
+/// is the content-addressed URN, so the same user sending the same bytes again reuses one source row,
+/// also when another service stored them. The row keeps the first service as its host and nothing
+/// reads it back: the owner, media type and length of each command travel on the run it queues. The URL normalizer and the SSRF policy do not apply because
 /// nothing is fetched.
 async fn blob_source(
     transaction: &mut PgTransaction<'_>,
@@ -368,8 +368,7 @@ async fn blob_source(
         "insert into extractor.sources
              (source_id, owner_id, original_url, normalized_url, canonical_url, host,
               classification, created_at, source_kind, blob_digest_hex)
-         values ($1, $2, $3, $3, $3, 'ratatoskr-telegram', 'blob', transaction_timestamp(), 'blob',
-                 $4)
+         values ($1, $2, $3, $3, $3, $4, 'blob', transaction_timestamp(), 'blob', $5)
          on conflict (owner_id, normalized_url) do update
              set canonical_url = excluded.canonical_url
          returning source_id",
@@ -377,6 +376,7 @@ async fn blob_source(
     .bind(uuid::Uuid::now_v7())
     .bind(command.tenant_id.user_id().0)
     .bind(address)
+    .bind(blob.owner_service.as_str())
     .bind(blob.digest.hex.as_str())
     .fetch_one(&mut **transaction)
     .await?;

@@ -373,29 +373,31 @@ fn rejection_report(
 }
 
 #[test]
-fn telegram_root_defaults_to_the_durable_layout_and_must_be_absolute()
+fn peer_roots_default_to_the_durable_layout_and_must_be_absolute()
 -> Result<(), Box<dyn std::error::Error>> {
-    let built_in = ExtractorConfig::built_in(Path::new("/var/lib/ratatoskr-extractor/blobs"));
-    assert_eq!(
-        built_in.blobs.telegram_root,
-        Path::new("/mnt/nvme/ratatoskr/blobs/ratatoskr-telegram")
-    );
-    let loaded = load_from(&base_figment())?;
-    assert_eq!(
-        loaded.blobs.telegram_root,
-        Path::new("/mnt/nvme/ratatoskr/blobs/ratatoskr-telegram")
-    );
-    let overridden = load_from(&base_figment().merge(("blobs.telegram_root", "/srv/telegram")))?;
-    assert_eq!(overridden.blobs.telegram_root, Path::new("/srv/telegram"));
+    let read = |config: &ExtractorConfig, key: &str| match key {
+        "telegram" => config.blobs.telegram_root.clone(),
+        _ => config.blobs.platform_root.clone(),
+    };
+    for peer in ["telegram", "platform"] {
+        let default = format!("/mnt/nvme/ratatoskr/blobs/ratatoskr-{peer}");
+        let built_in = ExtractorConfig::built_in(Path::new("/var/lib/ratatoskr-extractor/blobs"));
+        assert_eq!(read(&built_in, peer), Path::new(&default));
+        assert_eq!(
+            read(&load_from(&base_figment())?, peer),
+            Path::new(&default)
+        );
+        let key = format!("blobs.{peer}_root");
+        let overridden = load_from(&base_figment().merge((key.as_str(), "/srv/peer")))?;
+        assert_eq!(read(&overridden, peer), Path::new("/srv/peer"));
 
-    let report = rejection_report(&[("blobs.telegram_root", json!("relative"))])?;
-    assert!(report.contains("blobs.telegram_root"), "{report}");
-    assert!(
-        report.contains("RATATOSKR__BLOBS__TELEGRAM_ROOT"),
-        "{report}"
-    );
-    assert!(report.contains("must be an absolute path"), "{report}");
-    assert!(!report.contains("relative"), "the value leaked:\n{report}");
+        let report = rejection_report(&[(key.as_str(), json!("relative"))])?;
+        assert!(report.contains(&key), "{report}");
+        let variable = format!("RATATOSKR__BLOBS__{}_ROOT", peer.to_uppercase());
+        assert!(report.contains(&variable), "{report}");
+        assert!(report.contains("must be an absolute path"), "{report}");
+        assert!(!report.contains("relative"), "the value leaked:\n{report}");
+    }
     Ok(())
 }
 

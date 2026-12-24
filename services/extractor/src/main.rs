@@ -13,8 +13,8 @@ use extractor_eventing::{
 use extractor_persistence::{Database, PersistenceError};
 use extractor_safe_fetch::SafeFetcher;
 use extractor_service::{
-    AdmissionController, MemoryBudget, ProcessError, RuntimeHealth, ShutdownCoordinator, Worker,
-    admin_router, outbox_metrics,
+    AdmissionController, MemoryBudget, PeerBlobs, ProcessError, RuntimeHealth, ShutdownCoordinator,
+    Worker, admin_router, outbox_metrics,
 };
 use ratatoskr_service_runtime::{Readiness, Supervisor, connect_when_up};
 use secrecy::ExposeSecret as _;
@@ -75,8 +75,7 @@ async fn run_initialized(
 ) -> Result<(), ProcessError> {
     let store = BlobStore::new(Path::new(&config.blobs.root));
     store.prepare().await?;
-    let telegram =
-        BlobStore::new(Path::new(&config.blobs.telegram_root)).with_owner("ratatoskr-telegram")?;
+    let peers = PeerBlobs::new(&config.blobs)?;
     let fetcher = SafeFetcher::new(config.fetch.clone(), &config.blobs.root)?;
     let database = Database::connect(
         config.database.url.expose_secret(),
@@ -110,7 +109,7 @@ async fn run_initialized(
         pool: database.pool().clone(),
         fetcher,
         store,
-        telegram,
+        peers,
         bus,
         admission,
         memory: MemoryBudget::new(config.worker.memory_budget_bytes),

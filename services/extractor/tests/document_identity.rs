@@ -188,6 +188,8 @@ impl Fixture {
         config: &ExtractorConfig,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let store = self.extractor_store();
+        let mut blobs = config.blobs.clone();
+        blobs.telegram_root = self.telegram_root.path().to_path_buf();
         let fetcher = SafeFetcher::new_for_test(config.fetch.clone(), store.clone())?;
         let bus = RenderBus::new(
             jetstream::new(async_nats::connect(&nats_url()).await?),
@@ -197,7 +199,7 @@ impl Fixture {
             self.database.database.pool(),
             &fetcher,
             &store,
-            &self.telegram_store()?,
+            &extractor_service::PeerBlobs::new(&blobs)?,
             &config.parser,
             &config.pdf,
             &config.providers,

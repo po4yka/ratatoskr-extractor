@@ -8,14 +8,14 @@ whose `aggregate_id` is `operation:<operation_id>`. The extractor refuses an env
 disagrees with the payload operation. The payload is `ContentCaptureRequested` from
 `ratatoskr-document-contracts`: `operation_id`, `idempotency_key` (the SHA-256 of the caller's
 idempotency string) and exactly one source, either `url` (an `http` or `https` address) or `blob` (a
-`BlobRef` the Telegram service owns). A command that is not decodable, names the wrong producer or
-omits the tenant is acknowledged and dropped (the poison disposition), never redelivered.
+`BlobRef` that the Telegram service or Platform owns). A command that is not decodable, names the wrong
+producer or omits the tenant is acknowledged and dropped (the poison disposition), never redelivered.
 
-A blob capture reads the bytes from the Telegram blob root (`blobs.telegram_root`), verifies owner,
-SHA-256 and length against the reference, and copies them into the extractor's own store; only
-`application/pdf` is extracted. The source address is `urn:ratatoskr:blob:sha256:<hex>`, the host is
-`ratatoskr-telegram`, no fetch happens, and the run records no `extractor.fetches` row. Failure
-classes for a blob run are `blob_owner`, `blob_missing`, `blob_mismatch`, `blob_unreadable`,
+A blob capture reads the bytes from the blob root of the owner in the reference
+(`blobs.telegram_root` or `blobs.platform_root`), verifies SHA-256 and length against the reference,
+and copies them into the extractor's own store; only `application/pdf` is extracted. The source address is `urn:ratatoskr:blob:sha256:<hex>`, the host is
+the service that stored the bytes first, no fetch happens, and the run records no `extractor.fetches`
+row. Failure classes for a blob run are `blob_owner`, `blob_missing`, `blob_mismatch`, `blob_unreadable`,
 `unsupported_media`, `pdf_encrypted`, `pdf_no_text_layer` and `parse`. The claim (owner, media type
 and length) belongs to the run that its command queued, so every run is verified against its own
 command and never against an earlier capture of the same digest.

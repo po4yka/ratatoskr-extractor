@@ -5,6 +5,7 @@
 mod escalation;
 mod memory;
 mod pdf_run;
+mod peer_blobs;
 mod pipeline;
 mod provider_continuation;
 mod worker;
@@ -12,6 +13,7 @@ mod youtube_media;
 pub mod youtube_pipeline;
 
 pub use memory::{MemoryBudget, RunMemory};
+pub use peer_blobs::PeerBlobs;
 pub use pipeline::{
     ProcessError, complete_provider_for_test as _complete_provider_for_test, process_run,
 };
