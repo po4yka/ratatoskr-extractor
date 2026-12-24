@@ -48,7 +48,7 @@ The order is that of the HTML Standard. The first of these that exists decides:
 1. A byte order mark: UTF-8, UTF-16LE or UTF-16BE. The mark is not part of the text.
 2. The `charset` parameter of the `Content-Type` header. A label that names no known encoding counts as absent.
 3. A `<meta charset>` or `<meta http-equiv="Content-Type" content="...; charset=...">` element. It is searched in the raw bytes before `<body>`, in the first 64 KiB. Comments and the content of `script`, `style` and `title` do not count. A UTF-16 label means UTF-8 here.
-4. The fallback. The page is UTF-8 when it has at least as many well-formed multi-byte characters as damaged sequences, and windows-1252 otherwise. The content is not used to guess another encoding, so an undeclared windows-1251 page stays unreadable.
+4. The fallback, which looks at the bytes. The page is UTF-8 when it has at least as many well-formed multi-byte characters as damaged sequences. Otherwise it is windows-1251 when most bytes from 0xC0 on stand in runs of three or more and most of them are 0xE0 or higher, as in Russian words in small letters. Otherwise it is windows-1252. No other encoding is guessed: an undeclared page in koi8-r, windows-1250 or a Greek, Hebrew or Asian encoding stays unreadable, and so does a windows-1251 page mostly in capital letters.
 
 - Labels and decoders are those of the Encoding Standard, so `latin1` means windows-1252. A sequence that the encoding cannot read becomes U+FFFD, and the page does not fail for it.
 - A DOM from the browser worker is always read as UTF-8, because the worker serializes it so, whatever its `<meta>` element says.
