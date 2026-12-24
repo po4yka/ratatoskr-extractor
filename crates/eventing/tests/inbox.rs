@@ -60,17 +60,22 @@ async fn one_command_creates_one_queued_run_under_redelivery()
     Ok(())
 }
 
-/// The inbox forgets a command after 8 days. The run stays, and it still absorbs the command.
+/// The inbox forgets a command after 8 days. The run stays, and it still absorbs the command, also
+/// when its operation has ended.
 #[tokio::test]
-async fn an_old_inbox_row_is_deleted_and_its_command_still_gives_one_run()
+async fn a_command_that_the_inbox_forgot_does_not_run_its_ended_operation_again()
 -> Result<(), Box<dyn std::error::Error>> {
     let database = TestDatabase::create().await?;
     let pool = database.database.pool();
     let old = CaptureCommandJson::url("https://example.test/old");
     consume_capture(pool, SUBJECT, &old.to_bytes()).await?;
-    sqlx::query("update extractor.inbox set consumed_at = now() - interval '9 days'")
-        .execute(pool)
-        .await?;
+    for statement in [
+        "update extractor.inbox set consumed_at = now() - interval '9 days'",
+        "update extractor.extraction_runs
+            set status = 'succeeded', started_at = queued_at, completed_at = queued_at",
+    ] {
+        sqlx::query(statement).execute(pool).await?;
+    }
 
     let captures = CommandProcessor::captures(pool)?;
     let new = CaptureCommandJson::url("https://example.test/new");
@@ -94,6 +99,12 @@ async fn an_old_inbox_row_is_deleted_and_its_command_still_gives_one_run()
     .fetch_one(pool)
     .await?;
     assert_eq!(counts, (2, 2), "the repeated command has no second effect");
+    let waiting: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "select command_id from extractor.extraction_runs where status = 'queued'",
+    )
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(waiting, [new.command_id]);
     database.cleanup().await?;
     Ok(())
 }

@@ -5,7 +5,7 @@ How a capture command becomes one durable run, and how its result leaves the ser
 ## Intake
 
 - Commands are consumed at least once, from the start of the stream, so a command published before the consumer existed is not lost.
-- The inbox row, the source, the queued run and the `queued` operation report commit in one transaction. The command id is the deduplication key: a repeated command gives one inbox row and one run. The inbox forgets a command after 8 days, one day after the streams do. The run keeps the command id and absorbs a repetition for ever.
+- The inbox row, the source, the queued run and the `queued` operation report commit in one transaction. The command id is the deduplication key: a repeated command gives one inbox row and one run. The inbox forgets a command after 8 days, one day after the streams do. The run keeps it: `command_id` is unique in `extraction_runs` and identifies the run, so a repetition after that time gives no second run, also when the operation has ended.
 - No network or parser work runs while that transaction is open.
 - The run stores the parser version of its class: `html-v2`, `pdf-v1`, `youtube-v1` or `providers-v2`. The number rises when the same bytes can give another document. The provider class follows the HTML class, because a link post is read by the HTML converter. The version is a record and never a key: it is not in the document id, and a repeated capture is not compared with an earlier run.
 - A database failure leaves the command for redelivery, after 2 seconds and then after twice as long each time, up to 5 minutes. A capture is given up after 12 deliveries, so a database that is down for less than about 20 minutes loses none.
