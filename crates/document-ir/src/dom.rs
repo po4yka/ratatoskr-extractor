@@ -1,10 +1,10 @@
 use std::borrow::Cow;
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 
 use ego_tree::{NodeId, NodeRef, Tree};
-use html5ever::tendril::{StrTendril, TendrilSink as _};
+use html5ever::tendril::StrTendril;
 use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
-use html5ever::{Attribute, ParseOpts, QualName, driver, expanded_name, local_name, ns};
+use html5ever::{Attribute, QualName, expanded_name, local_name, ns};
 
 #[derive(Debug)]
 pub(super) struct HtmlDom {
@@ -12,34 +12,7 @@ pub(super) struct HtmlDom {
     attributes: usize,
 }
 
-/// Source bytes parsed between two checks of the limits.
-const PARSE_CHUNK_BYTES: usize = 64 * 1_024;
-/// Attributes allowed for each allowed node. An attribute takes as much memory as a short text.
-const ATTRIBUTES_PER_NODE: usize = 8;
-
 impl HtmlDom {
-    /// Parses `source`, or returns `None` as soon as the tree has more than `max_nodes` nodes or
-    /// more than [`ATTRIBUTES_PER_NODE`] times as many attributes. The source goes in by chunks, so
-    /// that a page over the limit is dropped before its whole tree is in memory.
-    pub(super) fn parse(source: &str, max_nodes: usize) -> Option<Self> {
-        let max_attributes = max_nodes.saturating_mul(ATTRIBUTES_PER_NODE);
-        let mut parser = driver::parse_document(DomSink::new(Self::new()), ParseOpts::default());
-        let mut rest = source;
-        while !rest.is_empty() {
-            let (chunk, tail) = rest.split_at(rest.floor_char_boundary(PARSE_CHUNK_BYTES));
-            parser.process(chunk.into());
-            let dom = parser.tokenizer.sink.sink.0.borrow();
-            if dom.node_count() > max_nodes || dom.attributes > max_attributes {
-                return None;
-            }
-            drop(dom);
-            rest = tail;
-        }
-        // The parser adds the elements that the source leaves out only when the input ends.
-        let dom = parser.finish();
-        (dom.node_count() <= max_nodes).then_some(dom)
-    }
-
     fn node_count(&self) -> usize {
         self.tree.nodes().len()
     }
@@ -48,12 +21,27 @@ impl HtmlDom {
         self.tree.nodes().filter_map(Element::wrap)
     }
 
+    /// The start and the end of every node, in document order. Text has an empty name.
+    pub(super) fn edges(&self) -> impl Iterator<Item = Edge<'_>> {
+        self.tree.root().traverse().map(|edge| match edge {
+            ego_tree::iter::Edge::Open(node) => Edge::Open(&node.value().name.local),
+            ego_tree::iter::Edge::Close(node) => Edge::Close(&node.value().name.local),
+        })
+    }
+
     fn new() -> Self {
         Self {
             tree: Tree::new(Node::new(NodeKind::Document)),
             attributes: 0,
         }
     }
+}
+
+/// The start or the end of a node with this name.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Edge<'a> {
+    Open(&'a str),
+    Close(&'a str),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -156,11 +144,36 @@ enum NodeKind {
 }
 
 #[derive(Debug)]
-struct DomSink(RefCell<HtmlDom>);
+pub(super) struct DomSink {
+    dom: RefCell<HtmlDom>,
+    steps: Cell<usize>,
+}
 
 impl DomSink {
-    fn new(dom: HtmlDom) -> Self {
-        Self(RefCell::new(dom))
+    pub(super) fn new() -> Self {
+        Self {
+            dom: RefCell::new(HtmlDom::new()),
+            steps: Cell::new(0),
+        }
+    }
+
+    /// Nodes and attributes of the tree.
+    pub(super) fn size(&self) -> (usize, usize) {
+        let dom = self.dom.borrow();
+        (dom.node_count(), dom.attributes)
+    }
+
+    /// Steps of the tree builder. It asks for the name of each open element that it looks at.
+    pub(super) const fn steps(&self) -> usize {
+        self.steps.get()
+    }
+
+    fn count(&self, steps: usize) {
+        self.steps.set(self.steps.get().saturating_add(steps));
+    }
+
+    pub(super) fn into_dom(self) -> HtmlDom {
+        self.dom.into_inner()
     }
 }
 
@@ -170,17 +183,18 @@ impl TreeSink for DomSink {
     type ElemName<'a> = Ref<'a, QualName>;
 
     fn finish(self) -> Self::Output {
-        self.0.into_inner()
+        self.into_dom()
     }
 
     fn parse_error(&self, _message: Cow<'static, str>) {}
 
     fn get_document(&self) -> Self::Handle {
-        self.0.borrow().tree.root().id()
+        self.dom.borrow().tree.root().id()
     }
 
     fn elem_name<'a>(&'a self, target: &'a Self::Handle) -> Self::ElemName<'a> {
-        Ref::map(self.0.borrow(), |dom| {
+        self.count(1);
+        Ref::map(self.dom.borrow(), |dom| {
             dom.tree
                 .get(*target)
                 .map_or(&dom.tree.root().value().name, |node| &node.value().name)
@@ -194,7 +208,7 @@ impl TreeSink for DomSink {
         _flags: ElementFlags,
     ) -> Self::Handle {
         let template = name.expanded() == expanded_name!(html "template");
-        let mut dom = self.0.borrow_mut();
+        let mut dom = self.dom.borrow_mut();
         dom.attributes = dom.attributes.saturating_add(attrs.len());
         let mut node = dom.tree.orphan(Node::element(name, attrs));
         if template {
@@ -204,7 +218,7 @@ impl TreeSink for DomSink {
     }
 
     fn create_comment(&self, _text: StrTendril) -> Self::Handle {
-        self.0
+        self.dom
             .borrow_mut()
             .tree
             .orphan(Node::new(NodeKind::Other))
@@ -212,7 +226,7 @@ impl TreeSink for DomSink {
     }
 
     fn create_pi(&self, _target: StrTendril, _data: StrTendril) -> Self::Handle {
-        self.0
+        self.dom
             .borrow_mut()
             .tree
             .orphan(Node::new(NodeKind::Other))
@@ -220,7 +234,7 @@ impl TreeSink for DomSink {
     }
 
     fn append(&self, parent: &Self::Handle, child: NodeOrText<Self::Handle>) {
-        let mut dom = self.0.borrow_mut();
+        let mut dom = self.dom.borrow_mut();
         let Some(mut parent) = dom.tree.get_mut(*parent) else {
             return;
         };
@@ -251,7 +265,7 @@ impl TreeSink for DomSink {
         child: NodeOrText<Self::Handle>,
     ) {
         let has_parent = self
-            .0
+            .dom
             .borrow()
             .tree
             .get(*element)
@@ -269,7 +283,7 @@ impl TreeSink for DomSink {
         _public_id: StrTendril,
         _system_id: StrTendril,
     ) {
-        self.0
+        self.dom
             .borrow_mut()
             .tree
             .root_mut()
@@ -277,7 +291,7 @@ impl TreeSink for DomSink {
     }
 
     fn get_template_contents(&self, target: &Self::Handle) -> Self::Handle {
-        self.0
+        self.dom
             .borrow()
             .tree
             .get(*target)
@@ -286,13 +300,14 @@ impl TreeSink for DomSink {
     }
 
     fn same_node(&self, left: &Self::Handle, right: &Self::Handle) -> bool {
+        self.count(1);
         left == right
     }
 
     fn set_quirks_mode(&self, _mode: QuirksMode) {}
 
     fn append_before_sibling(&self, sibling: &Self::Handle, child: NodeOrText<Self::Handle>) {
-        let mut dom = self.0.borrow_mut();
+        let mut dom = self.dom.borrow_mut();
         if let NodeOrText::AppendNode(node) = child
             && let Some(mut target) = dom.tree.get_mut(node)
         {
@@ -325,7 +340,8 @@ impl TreeSink for DomSink {
     }
 
     fn add_attrs_if_missing(&self, target: &Self::Handle, attrs: Vec<Attribute>) {
-        let mut dom = self.0.borrow_mut();
+        let mut dom = self.dom.borrow_mut();
+        dom.attributes = dom.attributes.saturating_add(attrs.len());
         let Some(mut node) = dom.tree.get_mut(*target) else {
             return;
         };
@@ -333,6 +349,7 @@ impl TreeSink for DomSink {
             return;
         };
         for attribute in attrs {
+            self.count(existing.len());
             if !existing
                 .iter()
                 .any(|current| current.name == attribute.name)
@@ -343,13 +360,13 @@ impl TreeSink for DomSink {
     }
 
     fn remove_from_parent(&self, target: &Self::Handle) {
-        if let Some(mut node) = self.0.borrow_mut().tree.get_mut(*target) {
+        if let Some(mut node) = self.dom.borrow_mut().tree.get_mut(*target) {
             node.detach();
         }
     }
 
     fn reparent_children(&self, node: &Self::Handle, new_parent: &Self::Handle) {
-        if let Some(mut parent) = self.0.borrow_mut().tree.get_mut(*new_parent) {
+        if let Some(mut parent) = self.dom.borrow_mut().tree.get_mut(*new_parent) {
             parent.reparent_from_id_append(*node);
         }
     }
