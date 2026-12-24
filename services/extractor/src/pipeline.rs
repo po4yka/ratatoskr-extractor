@@ -24,6 +24,7 @@ use extractor_youtube::resolve_identity;
 use ratatoskr_document_contracts::DocumentAddress;
 
 use crate::pdf_run::{complete_blob_pdf, complete_pdf};
+use crate::peer_blobs::PeerBlobs;
 use crate::youtube_pipeline::complete_youtube;
 
 /// Why the process or one pipeline step failed.
@@ -75,7 +76,7 @@ pub async fn process_run(
     pool: &sqlx::PgPool,
     retriever: &SafeFetcher,
     store: &BlobStore,
-    telegram: &BlobStore,
+    peers: &PeerBlobs,
     parser: &ParserConfig,
     pdf: &PdfConfig,
     providers: &ProvidersConfig,
@@ -90,7 +91,7 @@ pub async fn process_run(
     // A blob capture reads peer-owned bytes and never touches the network, so it branches before
     // any URL classification.
     if let Some(blob) = &run.blob {
-        return complete_blob_pdf(pool, store, telegram, pdf, memory, run, blob).await;
+        return complete_blob_pdf(pool, store, peers, pdf, memory, run, blob).await;
     }
     // Provider routing happens before any fetch so a mapped provider run performs exactly one
     // network operation against its native representation; unmappable URLs fall through to the

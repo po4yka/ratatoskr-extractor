@@ -66,6 +66,8 @@ pub struct BlobConfig {
     pub root: PathBuf,
     /// Absolute root of the Telegram service's blobs, read but never written.
     pub telegram_root: PathBuf,
+    /// Absolute root of the files that Platform received, read but never written.
+    pub platform_root: PathBuf,
 }
 
 /// Extractor-owned `PostgreSQL` pool configuration.
@@ -309,6 +311,7 @@ impl ExtractorConfig {
             blobs: BlobConfig {
                 root: blob_root.to_path_buf(),
                 telegram_root: PathBuf::from("/mnt/nvme/ratatoskr/blobs/ratatoskr-telegram"),
+                platform_root: PathBuf::from("/mnt/nvme/ratatoskr/blobs/ratatoskr-platform"),
             },
             database: DatabaseConfig {
                 url: secrecy::SecretString::from(String::new()),
@@ -457,6 +460,7 @@ fn validate(config: &ExtractorConfig) -> Vec<ConfigViolation> {
     for (path, key) in [
         (&config.blobs.root, "blobs.root"),
         (&config.blobs.telegram_root, "blobs.telegram_root"),
+        (&config.blobs.platform_root, "blobs.platform_root"),
     ] {
         require(
             path.is_absolute(),

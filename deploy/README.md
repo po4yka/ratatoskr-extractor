@@ -23,6 +23,9 @@ sudo install -m 0640 -o root -g ratatoskr-extractor /path/to/extractor.nkey \
 sudo getent group ratatoskr-telegram-blobs >/dev/null || sudo groupadd --system ratatoskr-telegram-blobs
 sudo install -d -o ratatoskr-telegram-webhook -g ratatoskr-telegram-blobs -m 2750 \
   /mnt/nvme/ratatoskr/blobs/ratatoskr-telegram
+# Uploaded files: the group that may read Platform's blob root. The unit needs the group on every
+# host. The directory belongs to Platform and is needed only where Platform receives files.
+sudo getent group ratatoskr-platform-blobs >/dev/null || sudo groupadd --system ratatoskr-platform-blobs
 # The binary of a commit on main is published, after the gate and the arm64 smoke test, as
 # ghcr.io/po4yka/ratatoskr-extractor:sha-<commit> with SHA256SUMS and a provenance attestation;
 # ratatoskr-workspace's deploy/ansible playbook installs exactly that. By hand, verify it on a machine
@@ -119,14 +122,23 @@ gauge `ratatoskr_extractor_outbox_pending` and the oldest row in `extractor.outb
 shows only as a missing acknowledgement, so check the NATS server log for a `Publish Violation`; fixing the ACL is
 enough, the relay needs no restart.
 
-## Telegram blob captures
+## Blob captures
 
-A capture whose payload names a blob reads the bytes from the Telegram service's blob root,
-`RATATOSKR__BLOBS__TELEGRAM_ROOT` (default `/mnt/nvme/ratatoskr/blobs/ratatoskr-telegram`). The unit
-reads it through `SupplementaryGroups=ratatoskr-telegram-blobs` and `ReadOnlyPaths=`; the extractor
-never writes, renames or deletes there. The directory is created setgid
-(`install -d -m 2750 -g ratatoskr-telegram-blobs`) so files the Telegram service writes inherit the
-group. Without the group the run fails with the stable class `blob_unreadable`.
+A capture whose payload names a blob reads the bytes from the blob root of the service that stored them:
+
+| Service | Setting | Group |
+|---|---|---|
+| Telegram | `RATATOSKR__BLOBS__TELEGRAM_ROOT`, default `/mnt/nvme/ratatoskr/blobs/ratatoskr-telegram` | `ratatoskr-telegram-blobs` |
+| Platform | `RATATOSKR__BLOBS__PLATFORM_ROOT`, default `/mnt/nvme/ratatoskr/blobs/ratatoskr-platform` | `ratatoskr-platform-blobs` |
+
+The unit reads them through `SupplementaryGroups=` and `ReadOnlyPaths=`; the extractor never writes,
+renames or deletes there. Each directory is created setgid (`install -d -m 2750 -g <group>`) so that new
+files inherit the group. When the group may not read a file, the run fails with `blob_unreadable`.
+
+**Create both groups before you install the unit.** systemd does not start a unit whose supplementary
+group does not exist; `systemctl status` shows `216/GROUP`. The Platform directory may be absent: the
+service starts, and only a capture that names it fails, with `blob_missing`. When the directory is
+created later, no restart is necessary.
 
 The unit intentionally does not use `IPAddressDeny=any`: public HTTP egress is the extractor's job.
 The resolver and every redirect hop enforce the SSRF policy. Host firewall policy remains a separate

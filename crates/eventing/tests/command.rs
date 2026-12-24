@@ -158,28 +158,38 @@ async fn a_blob_capture_queues_a_blob_run() -> Result<(), Box<dyn std::error::Er
 }
 
 #[tokio::test]
-async fn a_blob_source_host_is_the_fixed_telegram_literal_whatever_the_owner()
+async fn the_first_owner_of_a_blob_is_the_host_of_its_one_source()
 -> Result<(), Box<dyn std::error::Error>> {
     let database = TestDatabase::create().await?;
-    let foreign =
-        CaptureCommandJson::blob("ratatoskr-knowledge", PDF_DIGEST, "application/pdf", 13_264);
+    let uploaded =
+        CaptureCommandJson::blob("ratatoskr-platform", PDF_DIGEST, "application/pdf", 13_264);
+    let mut sent =
+        CaptureCommandJson::blob("ratatoskr-telegram", PDF_DIGEST, "application/pdf", 13_264);
+    sent.tenant_user = uploaded.tenant_user;
+    for command in [&uploaded, &sent] {
+        consume_capture(database.database.pool(), SUBJECT, &command.to_bytes()).await?;
+    }
 
-    consume_capture(database.database.pool(), SUBJECT, &foreign.to_bytes()).await?;
-
-    let (host, owner): (String, String) = sqlx::query_as(
+    let runs: Vec<(String, String)> = sqlx::query_as(
         "select s.host, r.blob_owner
-               from extractor.sources s join extractor.extraction_runs r using (source_id)",
+               from extractor.sources s join extractor.extraction_runs r using (source_id)
+              order by r.run_id",
     )
-    .fetch_one(database.database.pool())
+    .fetch_all(database.database.pool())
     .await?;
+    let host = "ratatoskr-platform".to_owned();
     assert_eq!(
-        owner, "ratatoskr-knowledge",
-        "the owner column records the reference"
+        runs,
+        [
+            (host.clone(), "ratatoskr-platform".to_owned()),
+            (host, "ratatoskr-telegram".to_owned()),
+        ],
+        "both captures share one source, and each run keeps the owner that its command named"
     );
-    assert_eq!(
-        host, "ratatoskr-telegram",
-        "S11 fixes the host of every blob source"
-    );
+    let sources: i64 = sqlx::query_scalar("select count(*) from extractor.sources")
+        .fetch_one(database.database.pool())
+        .await?;
+    assert_eq!(sources, 1);
 
     database.cleanup().await?;
     Ok(())

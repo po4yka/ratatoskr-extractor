@@ -256,10 +256,11 @@ evt.content.render.failed.v1           browser worker to extractor, internal
 ```
 
 The capture command is a typed `CommandEnvelope` carrying `ContentCaptureRequested`: either a public
-`url` or a `blob` reference to a PDF the Telegram service stored. A blob capture reads the bytes from
-the Telegram blob root (`blobs.telegram_root`, read-only), verifies them against the reference and
-extracts them through the same PDF path as a URL, with no network fetch. The document fact is the
-contract wrapper `ContentDocumentExtracted` (the document plus the Document IR `BlobRef`).
+`url` or a `blob` reference to a PDF that the Telegram service or Platform stored. A blob capture reads
+the bytes from the blob root of that service (`blobs.telegram_root` or `blobs.platform_root`, both
+read-only), verifies them against the reference and extracts them through the same PDF path as a URL,
+with no network fetch. The document fact is the contract wrapper `ContentDocumentExtracted` (the
+document plus the Document IR `BlobRef`).
 
 The extractor and the browser worker each run under a narrow nkey identity and never create bus
 topology: Edge provisions the streams, the fixed durables and the completions bucket, and a process
