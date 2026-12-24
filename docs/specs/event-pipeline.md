@@ -7,7 +7,7 @@ How a capture command becomes one durable run, and how its result leaves the ser
 - Commands are consumed at least once, from the start of the stream, so a command published before the consumer existed is not lost.
 - The inbox row, the source, the queued run and the `queued` operation report commit in one transaction. The command id is the deduplication key: a repeated command gives one inbox row and one run.
 - No network or parser work runs while that transaction is open.
-- The run stores the parser version of its class: `html-v1`, `pdf-v1`, `youtube-v1` or `providers-v1`.
+- The run stores the parser version of its class: `html-v2`, `pdf-v1`, `youtube-v1` or `providers-v2`. The number rises when the same bytes can give another document. The provider class follows the HTML class, because a link post is read by the HTML converter. The version is a record and never a key: it is not in the document id, and a repeated capture is not compared with an earlier run.
 - A database failure leaves the command for redelivery.
 
 Tests: `crates/eventing/tests/inbox.rs`, `services/extractor/tests/command_pipeline.rs`.
@@ -22,7 +22,7 @@ Tests: `crates/eventing/tests/inbox.rs`, `services/extractor/tests/command_pipel
 ## Memory
 
 - The runs in progress share `worker.memory_budget_bytes` (512 MiB). A run waits for its part before it reads stored bytes to parse them, and returns it when its result is committed. It holds nothing while it fetches, waits for the browser or archives media.
-- The part is an estimate from the size of the input: 72 times the bytes of a page, a provider payload or a caption track. A PDF takes the whole budget, because the size of compressed streams does not show what the parser needs.
+- The part is an estimate from the size of the input, a page, a provider payload or a caption track: 800 times its bytes up to 160 MiB, or 72 times its bytes when that is more. The size does not show how dense a page is, and a page of very short blocks needs the most. So at most three pages above 200 KiB are parsed at the same time. A PDF takes the whole budget, because the size of compressed streams does not show what the parser needs.
 - A part above the budget counts as the whole budget. Such a run is not refused: it waits until no other run parses.
 - Runs get memory in the order in which they asked. A run returns its old part before it asks for a new one, so runs never block each other.
 - The estimate does not limit the allocator. The hard limit is `MemoryMax` of the systemd unit, which also sets `MALLOC_ARENA_MAX=2`; without that setting glibc keeps several times the memory that is in use.

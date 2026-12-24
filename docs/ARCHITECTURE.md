@@ -330,8 +330,8 @@ extraction-engine implementation details.
 IR requirements:
 
 - preserve reading order;
-- retain headings and paragraphs today; lists, quotes, code, tables, and images follow when the
-  contract gains those block kinds (contracts ADR-0010);
+- retain headings, paragraphs, lists, code, quotes, and tables; images follow when the contract gains
+  that block kind (contracts ADR-0010);
 - keep what the contract cannot represent in the raw blob rather than discard data;
 - attach source provenance to each block;
 - normalize text without rewriting meaning;

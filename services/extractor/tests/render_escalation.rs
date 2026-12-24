@@ -120,14 +120,6 @@ async fn empty_shell_escalates_and_completes_from_rendered_dom()
 
     process_run(pool, &fetcher, &store, &config, &bus, &run).await?;
 
-    let class: Option<String> = sqlx::query_scalar(
-        "select last_error_class from extractor.extraction_runs where run_id = $1",
-    )
-    .bind(run.run_id)
-    .fetch_one(pool)
-    .await?;
-    eprintln!("DIAG-TEST escalate class={class:?}");
-
     let facts: (String, i64, i64) = sqlx::query_as(
         "select
             r.status,

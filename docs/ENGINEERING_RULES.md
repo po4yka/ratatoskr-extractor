@@ -82,9 +82,10 @@ the part you change. `README.md` and `DEVELOPMENT.md` say which parts exist toda
 
 ## Document IR
 
-- Keep the block order and use the typed block variants of the contract. Today these are heading and
-  paragraph. A new kind follows ADR-0010 in `ratatoskr-contracts`, because a reader rejects a kind it
-  does not know. Lists, quotes, code, tables and images are the intended next kinds.
+- Keep the block order and use the typed block variants of the contract. These are
+  heading, paragraph, list, code, quote and table. A new kind follows ADR-0010 in
+  `ratatoskr-contracts`, because a reader rejects a kind it does not know. Images are the intended
+  next kind.
 - Attach provenance to each block. Separate metadata that the source declares from metadata that
   normalization inferred.
 - Normalize deterministically before you hash, and do not rewrite the meaning of text.
