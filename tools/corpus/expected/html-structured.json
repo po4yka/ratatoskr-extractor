@@ -1,0 +1,370 @@
+{
+  "document_id": "ffd99870-8e56-86a5-aeba-67addfde1186",
+  "source_address": "https://corpus.example/html-structured",
+  "content_digest": {
+    "algorithm": "sha256",
+    "hex": "3560bd1bd58512560b2a8350d9ab09fb4c0eb3a848d40236c03654373239c1d6"
+  },
+  "title": "Build a River Gauge",
+  "language": "en",
+  "blocks": [
+    {
+      "kind": "heading",
+      "block_id": "08130fa6-8959-8a0e-8783-2a70d3ad87b2",
+      "level": 1,
+      "text": "Build a River Gauge"
+    },
+    {
+      "kind": "paragraph",
+      "block_id": "6c215523-af41-8d2e-a96a-49996313c350",
+      "text": "By the synthetic corpus"
+    },
+    {
+      "kind": "paragraph",
+      "block_id": "ac2160d6-2a1b-896b-a872-d49fc6b3b8d9",
+      "text": "A small gauge records the level of a river every hour, and a year of such records shows when a flood is unusual."
+    },
+    {
+      "kind": "heading",
+      "block_id": "bc5faaed-fdef-8a30-aa7a-0190703d3b26",
+      "level": 2,
+      "text": "Parts"
+    },
+    {
+      "kind": "list",
+      "block_id": "45c40c64-7989-8e83-89aa-e3543441eb18",
+      "ordered": false,
+      "items": [
+        {
+          "depth": 0,
+          "text": "One sensor"
+        },
+        {
+          "depth": 1,
+          "text": "a cable of two metres"
+        },
+        {
+          "depth": 1,
+          "text": "a bracket"
+        },
+        {
+          "depth": 0,
+          "text": "One battery"
+        }
+      ]
+    },
+    {
+      "kind": "list",
+      "block_id": "eb12596a-da8c-8952-aa2f-d8347c775d64",
+      "ordered": true,
+      "items": [
+        {
+          "depth": 0,
+          "text": "Fix the bracket."
+        },
+        {
+          "depth": 0,
+          "text": "Start the program:"
+        }
+      ]
+    },
+    {
+      "kind": "code",
+      "block_id": "4c14ea71-c699-81a3-b5e9-db733f4caf0f",
+      "language": "python",
+      "text": "for hour in range(24):\n    print(hour,  read())\n"
+    },
+    {
+      "kind": "paragraph",
+      "block_id": "bff2547d-d2d8-81f6-b815-cad20374efed",
+      "text": "It prints one line for each hour."
+    },
+    {
+      "kind": "list",
+      "block_id": "a2348ec6-9e89-891b-9d19-23eff2452453",
+      "ordered": true,
+      "items": [
+        {
+          "depth": 0,
+          "text": "Close the lid."
+        }
+      ]
+    },
+    {
+      "kind": "list",
+      "block_id": "0e003ef9-fd2a-8125-97fe-4d456187df81",
+      "ordered": false,
+      "items": [
+        {
+          "depth": 0,
+          "text": "Datum"
+        },
+        {
+          "depth": 1,
+          "text": "The level that counts as zero."
+        }
+      ]
+    },
+    {
+      "kind": "quote",
+      "block_id": "1a216c2d-db03-8e63-89e3-6a63fe6f6665",
+      "text": "Measure twice.\nDrill once.\nA synthetic builder"
+    },
+    {
+      "kind": "paragraph",
+      "block_id": "7f653138-3d06-8768-bc09-61454c6a7920",
+      "text": "The finished gauge."
+    },
+    {
+      "kind": "paragraph",
+      "block_id": "4ef698c1-9fca-8aaf-8164-b21f27a3ff22",
+      "text": "Levels in one week"
+    },
+    {
+      "kind": "table",
+      "block_id": "13a5b264-d9c1-8fe9-a73f-7163a01e1ac5",
+      "header": [
+        "Day",
+        "Low",
+        "High"
+      ],
+      "rows": [
+        [
+          "Monday",
+          "1.2",
+          "1.9"
+        ],
+        [
+          "Tuesday",
+          "1.1",
+          "2.4"
+        ],
+        [
+          "",
+          "second reading lost",
+          ""
+        ]
+      ]
+    },
+    {
+      "kind": "paragraph",
+      "block_id": "e2f2b4ba-f73c-83db-9687-70697e70cd17",
+      "text": "Next: calibrate the gauge."
+    },
+    {
+      "kind": "paragraph",
+      "block_id": "e1b9a810-c6ff-8fee-80c7-6cbe4bab9a69",
+      "text": "Previous: choose a place."
+    }
+  ],
+  "provenance": [
+    {
+      "block_index": 0,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 1,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 2,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 3,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 4,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 5,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 6,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 7,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 8,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 9,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 10,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 11,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 12,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 13,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 14,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    },
+    {
+      "block_index": 15,
+      "extraction_strategy": "semantic",
+      "source_blob": {
+        "owner_service": "ratatoskr-extractor",
+        "digest": {
+          "algorithm": "sha256",
+          "hex": "abababababababababababababababababababababababababababababababab"
+        },
+        "media_type": "text/html",
+        "length_bytes": 1522
+      }
+    }
+  ]
+}

@@ -20,6 +20,8 @@ pub mod performance;
 
 const HTML_SEMANTIC: &[u8] =
     include_bytes!("../../../crates/document-ir/tests/fixtures/semantic.html");
+const HTML_STRUCTURED: &[u8] =
+    include_bytes!("../../../crates/document-ir/tests/fixtures/structured.html");
 const HTML_WINDOWS_1251: &[u8] =
     include_bytes!("../../../crates/document-ir/tests/fixtures/windows-1251.html");
 const PDF_TEXT: &[u8] = include_bytes!("../../../crates/pdf/tests/fixtures/text-two-pages.pdf");
@@ -28,8 +30,9 @@ const REDDIT: &[u8] = include_bytes!("../../../crates/providers/tests/fixtures/r
 const TRANSCRIPT: &[u8] = include_bytes!("../fixtures/transcripts/english.json");
 
 /// Names of every committed source-to-Document-IR corpus case.
-pub const CASE_NAMES: [&str; 6] = [
+pub const CASE_NAMES: [&str; 7] = [
     "html-semantic",
+    "html-structured",
     "html-windows-1251",
     "pdf-direct",
     "hacker-news",
@@ -211,6 +214,7 @@ fn pretty_document(case: &str, document: &Document) -> Result<String, CorpusErro
 fn document_for_case(case: &str) -> Result<Document, CorpusError> {
     match case {
         "html-semantic" => html_document(case, HTML_SEMANTIC),
+        "html-structured" => html_document(case, HTML_STRUCTURED),
         "html-windows-1251" => html_document(case, HTML_WINDOWS_1251),
         "pdf-direct" => pdf_document(),
         "hacker-news" => provider_document(SourceRoute::HackerNews, HACKER_NEWS, case),

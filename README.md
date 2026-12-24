@@ -124,8 +124,8 @@ Raw response metadata and body hashes are retained as provenance. Sensitive URL 
 
 ## Parse once, extract many
 
-HTML is parsed once using an HTML5 parser. It yields headings and paragraphs with block-level raw-blob
-provenance. Three deterministic candidates run over that same DOM:
+HTML is parsed once using an HTML5 parser. It yields headings, paragraphs, lists, code, quotes and
+tables with block-level raw-blob provenance. Three deterministic candidates run over that same DOM:
 
 - semantic `<article>` and `<main>` extraction;
 - Readability-compatible extraction;
@@ -144,6 +144,10 @@ the shared `ratatoskr-document-contracts::Document`; its current block variants 
 pub enum DocumentBlock {
     Heading { block_id: BlockId, level: u8, text: String },
     Paragraph { block_id: BlockId, text: String },
+    List { block_id: BlockId, ordered: bool, items: Vec<DocumentListItem> },
+    Code { block_id: BlockId, language: Option<String>, text: String },
+    Quote { block_id: BlockId, text: String },
+    Table { block_id: BlockId, header: Vec<String>, rows: Vec<Vec<String>> },
 }
 ```
 
