@@ -9,7 +9,9 @@ use std::time::Duration;
 use async_nats::jetstream::Context;
 use async_nats::jetstream::consumer::{AckPolicy, Consumer, DeliverPolicy, pull};
 
-use crate::{COMMAND_STREAM, EVENTS_STREAM, NatsPublisher};
+use ratatoskr_service_runtime::{Backoff, ConsumerSpec};
+
+use crate::{COMMAND_STREAM, EVENTS_STREAM};
 
 /// The inbox prefix of every extractor connection (XR-021 CONTRACTS.md R3-01). The identity's
 /// stanza may subscribe to `_INBOX_extractor.>` and nothing else, so no other service can read the
@@ -25,28 +27,37 @@ const COMMAND_ACK_WAIT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CommandDurable<'a> {
     pub name: &'a str,
-    /// The only name a production process may consume.
-    fixed_name: &'static str,
     filter: &'static str,
     max_deliver: i64,
+    /// The longest wait before a command returns that could not be applied.
+    longest_delay: Duration,
 }
 
 impl<'a> CommandDurable<'a> {
     /// A cancel is redelivered until it is applied: a database that is down must not lose it.
     pub(crate) const CANCEL: CommandDurable<'static> = CommandDurable {
         name: CANCEL_DURABLE,
-        fixed_name: CANCEL_DURABLE,
         filter: crate::CANCEL_SUBJECT,
         max_deliver: -1,
+        longest_delay: Duration::from_secs(30),
     };
 
+    /// A capture is given up after 12 deliveries. The delay grows to 5 minutes, so that a database
+    /// that is down for less than about 20 minutes loses none.
     pub(crate) const fn capture(name: &'a str) -> Self {
         Self {
             name,
-            fixed_name: CAPTURE_DURABLE,
             filter: crate::CAPTURE_SUBJECT,
             max_deliver: 12,
+            longest_delay: Duration::from_mins(5),
         }
+    }
+
+    /// What the consumer compares the durable with before it reads it.
+    pub(crate) fn spec(&self) -> ConsumerSpec {
+        ConsumerSpec::new(COMMAND_STREAM, self.name, [self.filter], COMMAND_ACK_WAIT)
+            .max_deliver(self.max_deliver)
+            .redelivery(Backoff::new(Duration::from_secs(2), self.longest_delay))
     }
 
     /// Configuration used when a development process creates the durable itself.
@@ -71,7 +82,7 @@ const RENDER_AWAITS_ACK_WAIT: Duration = Duration::from_secs(30);
 #[derive(Debug, thiserror::Error)]
 #[error(
     "the durable `{durable}` is missing, unreachable, not permitted or differs from its \
-     specification; start ratatoskr-edge first so it provisions the topology"
+     specification; ratatoskr-edge provisions it"
 )]
 pub struct TopologyError {
     durable: String,
@@ -96,28 +107,6 @@ pub(crate) fn render_awaits_config() -> pull::Config {
     }
 }
 
-/// Fetches a command durable and verifies it against its specification.
-pub(crate) async fn command_consumer(
-    context: &Context,
-    durable: &CommandDurable<'_>,
-) -> Result<Consumer<pull::Config>, TopologyError> {
-    let consumer = context
-        .get_consumer_from_stream::<pull::Config, _, _>(durable.name, COMMAND_STREAM)
-        .await
-        .map_err(|_| TopologyError::new(durable.name))?;
-    let config = &consumer.cached_info().config;
-    let matches = config.durable_name.as_deref() == Some(durable.fixed_name)
-        && config.filter_subject == durable.filter
-        && config.ack_policy == AckPolicy::Explicit
-        && config.ack_wait == COMMAND_ACK_WAIT
-        && config.max_deliver == durable.max_deliver;
-    if matches {
-        Ok(consumer)
-    } else {
-        Err(TopologyError::new(durable.name))
-    }
-}
-
 /// Fetches the render-await durable and verifies it against its specification.
 pub(crate) async fn render_awaits_consumer(
     context: &Context,
@@ -137,19 +126,4 @@ pub(crate) async fn render_awaits_consumer(
     } else {
         Err(TopologyError::new(RENDER_AWAITS_DURABLE))
     }
-}
-
-/// Checks that Edge provisioned every durable this process uses, without creating anything.
-///
-/// # Errors
-///
-/// Returns [`TopologyError`] naming the first durable that is absent, unreachable or different.
-pub async fn verify_bus_topology(
-    publisher: &NatsPublisher,
-    durable_name: &str,
-) -> Result<(), TopologyError> {
-    command_consumer(publisher.context(), &CommandDurable::capture(durable_name)).await?;
-    command_consumer(publisher.context(), &CommandDurable::CANCEL).await?;
-    render_awaits_consumer(publisher.context()).await?;
-    Ok(())
 }

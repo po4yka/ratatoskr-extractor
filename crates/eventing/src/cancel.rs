@@ -8,7 +8,7 @@ use ratatoskr_identifiers::{OperationId, UserId};
 use ratatoskr_operation_contracts::{OperationStatus, PlatformOperationCancelRequested};
 use sqlx::{PgPool, PgTransaction};
 
-use crate::completion::{CompletionContext, enqueue_end_report};
+use crate::completion::{CompletionContext, CompletionRow, enqueue_end_report};
 use crate::{CANCEL_SUBJECT, Completion, ConsumeError, Reception};
 
 /// The one deployable that may ask for a cancel.
@@ -86,13 +86,14 @@ pub(crate) async fn end_queued_runs(
     operation: OperationId,
     owner: UserId,
 ) -> Result<bool, ConsumeError> {
-    let ended = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, uuid::Uuid, String)>(
+    let ended = sqlx::query_as::<_, CompletionRow>(
         "update extractor.extraction_runs r
             set status = 'cancelled', completed_at = transaction_timestamp()
            from extractor.operation_cancels c
           where r.operation_id = $1 and r.owner_id = $2 and r.status = 'queued'
             and c.operation_id = r.operation_id and c.owner_id = r.owner_id
-          returning r.command_id, r.operation_id, r.owner_id, r.correlation_id",
+          returning r.command_id, r.operation_id, r.owner_id, r.correlation_id,
+                    r.producer",
     )
     .bind(operation.0)
     .bind(owner.0)
@@ -135,12 +136,12 @@ pub async fn cancellation_requested(
 /// Returns [`ConsumeError`] when persistence fails.
 pub async fn cancel_run(pool: &PgPool, run_id: uuid::Uuid) -> Result<Completion, ConsumeError> {
     let mut transaction = pool.begin().await?;
-    let ended = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, uuid::Uuid, String)>(
+    let ended = sqlx::query_as::<_, CompletionRow>(
         "update extractor.extraction_runs
             set status = 'cancelled', completed_at = transaction_timestamp(),
                 claimed_until = null, claimed_by = null
           where run_id = $1 and status = 'running'
-          returning command_id, operation_id, owner_id, correlation_id",
+          returning command_id, operation_id, owner_id, correlation_id, producer",
     )
     .bind(run_id)
     .fetch_optional(&mut *transaction)

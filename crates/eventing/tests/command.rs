@@ -17,6 +17,7 @@ async fn a_consumed_capture_command_enqueues_one_operation_report()
     let database = TestDatabase::create().await?;
     let document = CaptureCommandJson::url("https://example.test/article");
     let operation_id = document.operation_id;
+    let command_id = document.command_id;
     let mut command = document.to_value();
     command["future_envelope_member"] = json!(true);
 
@@ -27,7 +28,7 @@ async fn a_consumed_capture_command_enqueues_one_operation_report()
     )
     .await?;
 
-    let rows = sqlx::query("select subject, payload from extractor.outbox_events")
+    let rows = sqlx::query("select subject, payload from extractor.outbox")
         .fetch_all(database.database.pool())
         .await?;
     assert_eq!(
@@ -46,9 +47,11 @@ async fn a_consumed_capture_command_enqueues_one_operation_report()
     assert_eq!(report.status, OperationStatus::Queued);
 
     let applied: bool = sqlx::query_scalar(
-        "select applied_at is not null and outcome = 'applied'
-           from extractor.inbox_events",
+        "select outcome = 'applied' and message_id = $1
+            and consumer = 'ratatoskr_extractor_capture'
+           from extractor.inbox",
     )
+    .bind(command_id)
     .fetch_one(database.database.pool())
     .await?;
     assert!(applied, "the inbox row must be marked applied");
@@ -68,7 +71,7 @@ async fn a_redelivered_capture_command_remains_one_operation_report()
     consume_capture(database.database.pool(), SUBJECT, &command).await?;
     let reception = consume_capture(database.database.pool(), SUBJECT, &command).await?;
 
-    let count: i64 = sqlx::query_scalar("select count(*) from extractor.outbox_events")
+    let count: i64 = sqlx::query_scalar("select count(*) from extractor.outbox")
         .fetch_one(database.database.pool())
         .await?;
     assert_eq!(count, 1, "redelivery must not enqueue a second report");

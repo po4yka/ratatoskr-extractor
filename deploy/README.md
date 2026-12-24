@@ -85,9 +85,9 @@ Start order on a fresh broker: reload NATS with the new authorization, start `ra
 start the extractor and the browser worker. Edge creates the `ratatoskr_commands` and
 `ratatoskr_events` streams, the `ratatoskr_extractor_capture`, `ratatoskr_extractor_operation_cancels`
 and `ratatoskr_browser_worker` command durables, the `ratatoskr_extractor_render_awaits` event durable and the
-`browser_worker_completions` bucket. Until Edge has done so, the extractor refuses to become ready
-and exits with a message naming the missing durable ("start ratatoskr-edge first"), and systemd
-restarts it. `RATATOSKR__BUS__PROVISION_TOPOLOGY=true` (and `BROWSER_PROVISION_TOPOLOGY=true` for the
+`browser_worker_completions` bucket. Until Edge has done so, the extractor runs but is
+not ready: `/health/ready` and the log name the missing durable, and it becomes ready without a
+restart. `RATATOSKR__BUS__PROVISION_TOPOLOGY=true` (and `BROWSER_PROVISION_TOPOLOGY=true` for the
 worker) lets a process create the topology itself; it exists for an unauthenticated development
 broker and is refused together with an nkey seed. A publish refused by the broker never reaches the
 client as an error: it appears as a missing acknowledgement, so check the NATS server log for a
@@ -110,12 +110,13 @@ A fact row is published, retried forever with backoff, or undeliverable (see "Ou
 `README.md`). Only a message larger than the broker accepts is undeliverable: the NATS limit is 8 MiB
 (`max_payload` in `ratatoskr-platform/deploy/nats/ratatoskr.conf`), and the extractor stops enqueueing
 a document event above `RATATOSKR__BUS__MAX_EVENT_BYTES` (default 8000000). A broker outage of any
-length loses nothing.
+length loses nothing. Watch the gauge `ratatoskr_extractor_outbox_undeliverable`: each of these messages is
+lost work that only a person can repair, and readiness does not show it.
 
-`/health/ready` turns 503 when the publisher is refused repeatedly: the oldest unpublished row has
-failed three times or is older than 300 seconds. Read `ratatoskr_extractor_outbox_publisher_unhealthy_total`
-and the `last_error` class of the oldest row in `extractor.outbox_events`. A refused publish shows only
-as a missing acknowledgement, so check the NATS server log for a `Publish Violation`; fixing the ACL is
+`/health/ready` turns 503 with `outbox: publish_failed` when the publisher is refused repeatedly: the
+oldest unpublished row has failed three times, or has failed and is older than 300 seconds. Read the
+gauge `ratatoskr_extractor_outbox_pending` and the oldest row in `extractor.outbox`. A refused publish
+shows only as a missing acknowledgement, so check the NATS server log for a `Publish Violation`; fixing the ACL is
 enough, the relay needs no restart.
 
 ## Telegram blob captures

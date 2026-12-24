@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use extractor_eventing::NatsPublisher;
+use extractor_eventing::BusConnection;
 use extractor_persistence::test_support::TestDatabase;
 use extractor_test_support::TemporaryBlobRoot;
 use sqlx::ConnectOptions as _;
@@ -83,7 +83,7 @@ async fn prepare_durable(
     bus_url: &str,
     durable: &str,
 ) -> Result<async_nats::jetstream::stream::Stream, Box<dyn std::error::Error>> {
-    let publisher = NatsPublisher::connect(bus_url).await?;
+    let publisher = BusConnection::connect(bus_url).await?;
     publisher.ensure_command_stream().await?;
     let stream = publisher.context().get_stream("ratatoskr_commands").await?;
     stream

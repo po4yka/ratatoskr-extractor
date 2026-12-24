@@ -29,7 +29,8 @@ Tests: `crates/core/tests/config.rs`, `services/extractor/tests/boot.rs`.
 
 - `/health/live`, `/health/ready`, `/metrics` and `/version` are served on the separate admin listener. Every answer has `Cache-Control: no-store`.
 - Liveness depends only on the running process.
-- Readiness needs four things: startup is complete, the database answers, NATS is connected, and the outbox publisher is healthy. It is 503 before startup completes and again as soon as shutdown starts.
+- Readiness needs a finished startup and every component: `bus`, `outbox`, the three durables of `bus-identity.md` by their names, and `worker`. It is 503 before the first connection to the bus and again as soon as shutdown starts. The body names each component that is down, with a fixed reason.
+- The component `bus` covers the first connection only. A connection that is lost later takes the two command durables down within about a second. The relay reads the database in each pass, so a database that does not answer takes `outbox` down.
 
 Tests: `services/extractor/tests/admin.rs`.
 
@@ -51,8 +52,11 @@ Configuration, URL, policy, DNS, transport, timeout, resource-limit, cache and a
 1. The process becomes not ready.
 2. It admits no new work.
 3. Admitted work may finish within `shutdown.grace_seconds`.
-4. The remaining work is cancelled, and every owned task is joined before exit. A cancelled run keeps its lease and is claimed again when the lease ends.
+4. The remaining work is cancelled. A cancelled run keeps its lease and is claimed again when the lease ends.
+5. A background task that still runs 5 seconds after the grace period is aborted, and the process ends with an error.
 
-When one of the background loops stops by itself, the process ends with an error so that its supervisor restarts it. When one run fails for an infrastructure reason, the worker loop claims nothing more, gives the other runs the same grace period, and then stops in this way.
+A background task that fails, returns or panics is logged, makes its component `restarting`, and starts again after 1 second, then after twice as long each time, up to 30 seconds. The process goes on. When one run fails for an infrastructure reason, the worker claims nothing more, gives the other runs the grace period, and then stops in this way.
+
+The process ends with an error when the configuration, the blob root, the database or the operator listener cannot be used at the start, and when the operator listener stops.
 
 Tests: `services/extractor/tests/shutdown.rs`.

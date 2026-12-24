@@ -6,14 +6,15 @@ use std::time::Duration;
 use extractor_blob_store::BlobStore;
 use extractor_document_ir::{DocumentIrError, HtmlDocumentInput, ParseLimits, from_html};
 use extractor_eventing::{
-    CompletedFetch, NatsPublisher, Publisher, claim_queued_run, complete_document, consume_capture,
-    reject_quality, run_command_consumer, run_outbox_once, store_document_ir,
+    BusConnection, CompletedFetch, claim_queued_run, complete_document, consume_capture,
+    reject_quality, relay, spawn_consumers, store_document_ir,
 };
 use extractor_persistence::test_support::TestDatabase;
 use extractor_test_support::TemporaryBlobRoot;
 use extractor_test_support::capture::CaptureCommandJson;
 use futures_util::stream;
 use ratatoskr_document_contracts::DocumentAddress;
+use ratatoskr_service_runtime::{NatsPublisher, Publisher as _, Readiness, Supervisor};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -22,34 +23,27 @@ async fn completed_html_persists_all_candidate_decisions_atomically()
     let database = TestDatabase::create().await?;
     let root = TemporaryBlobRoot::create().await?;
     let store = BlobStore::new(root.path());
-    let publisher = NatsPublisher::connect(&nats_url()).await?;
-    publisher.ensure_command_stream().await?;
-    publisher.ensure_event_stream().await?;
+    let bus = BusConnection::connect(&nats_url()).await?;
     let document = CaptureCommandJson::url("https://example.test/article")
         .with_idempotency("capture-vertical");
     let command_id = document.command_id;
     let durable = format!("extractor_test_{}", uuid::Uuid::now_v7().simple());
     let command = document.to_bytes();
+    bus.provision_topology(&durable).await?;
+    let publisher = NatsPublisher::new(bus.client().clone());
     for delivery in ["first", "redelivery"] {
         publisher
             .publish(
                 "cmd.content.capture.requested.v1",
-                &command,
                 &format!("{command_id}-{delivery}"),
+                command.clone(),
             )
             .await?;
     }
-    let cancellation = CancellationToken::new();
-    let consumer = tokio::spawn({
-        let publisher = publisher.clone();
-        let pool = database.database.pool().clone();
-        let durable = durable.clone();
-        let cancellation = cancellation.clone();
-        async move { run_command_consumer(&publisher, &pool, &durable, true, cancellation).await }
-    });
+    let mut tasks = Supervisor::new(Readiness::new(), CancellationToken::new());
+    spawn_consumers(&mut tasks, &bus, database.database.pool(), &durable)?;
     wait_for_run(database.database.pool()).await?;
-    cancellation.cancel();
-    consumer.await??;
+    tasks.drain(Duration::from_secs(10)).await?;
 
     let run = claim_queued_run(database.database.pool(), "test-worker", 60, MAX_EVENT_BYTES)
         .await?
@@ -101,8 +95,14 @@ async fn completed_html_persists_all_candidate_decisions_atomically()
         &[],
     )
     .await?;
-    let report =
-        run_outbox_once(database.database.pool(), &publisher, "test-publisher", 10).await?;
+    let report = relay(
+        database.database.pool(),
+        bus.client(),
+        Duration::from_secs(1),
+        10,
+    )?
+    .pass(&CancellationToken::new())
+    .await?;
     assert_eq!(report.published, 3);
 
     verify_candidate_completion(database.database.pool(), run.run_id, &document).await?;
@@ -122,12 +122,12 @@ async fn verify_candidate_completion(
             count(*) filter (where subject = 'evt.platform.operation.reported.v1'
                               and payload->'payload'->>'stage' = 'analysis'),
             count(*) filter (where published_at is null)
-           from extractor.outbox_events",
+           from extractor.outbox",
     )
     .fetch_one(pool)
     .await?;
     assert_eq!(events, (1, 1, 0));
-    let inbox_count: i64 = sqlx::query_scalar("select count(*) from extractor.inbox_events")
+    let inbox_count: i64 = sqlx::query_scalar("select count(*) from extractor.inbox")
         .fetch_one(pool)
         .await?;
     assert_eq!(inbox_count, 1);
@@ -230,7 +230,7 @@ async fn quality_rejection_persists_evidence_without_document_event()
             (select count(*) from extractor.candidates where run_id = $1 and selected),
             (select count(*) from extractor.artifacts where run_id = $1 and kind = 'raw_source'),
             (select count(*) from extractor.artifacts where run_id = $1 and kind = 'document_ir'),
-            (select count(*) from extractor.outbox_events where operation_id = $2 and subject = 'evt.content.document.extracted.v1'),
+            (select count(*) from extractor.outbox where payload->>'correlation_id' = 'operation:' || $2 and subject = 'evt.content.document.extracted.v1'),
             (select status from extractor.extraction_runs where run_id = $1)",
     )
     .bind(run.run_id)
@@ -239,7 +239,7 @@ async fn quality_rejection_persists_evidence_without_document_event()
     .await?;
     assert_eq!(facts, (3, 0, 1, 0, 0, "failed".to_owned()));
     let failed_reports: i64 = sqlx::query_scalar(
-        "select count(*) from extractor.outbox_events where operation_id = $1 and payload->'payload'->>'status' = 'failed'",
+        "select count(*) from extractor.outbox where payload #>> '{payload,operation_id}' = $1::text and payload->'payload'->>'status' = 'failed'",
     )
     .bind(operation_id)
     .fetch_one(database.database.pool())

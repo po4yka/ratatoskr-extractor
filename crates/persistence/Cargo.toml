@@ -23,6 +23,7 @@ test-support = []
 
 [dev-dependencies]
 ratatoskr-extractor-persistence = { path = ".", features = ["test-support"] }
+ratatoskr-service-runtime.workspace = true
 tokio.workspace = true
 
 [lints]

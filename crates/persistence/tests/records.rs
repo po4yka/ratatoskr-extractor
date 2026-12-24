@@ -167,15 +167,6 @@ async fn seed_run(pool: &sqlx::PgPool) -> Result<(uuid::Uuid, uuid::Uuid), sqlx:
     let source_id = uuid::Uuid::now_v7();
     let run_id = uuid::Uuid::now_v7();
     sqlx::query(
-        "insert into extractor.inbox_events
-             (command_id, subject, command_type, producer, received_at, applied_at, outcome)
-         values ($1, 'cmd.content.capture.requested.v1', 'content.capture.requested.v1',
-                 'ratatoskr-platform', now(), now(), 'applied')",
-    )
-    .bind(command_id)
-    .execute(pool)
-    .await?;
-    sqlx::query(
         "insert into extractor.sources
              (source_id, owner_id, original_url, normalized_url, canonical_url, host,
               classification, created_at)
@@ -189,8 +180,8 @@ async fn seed_run(pool: &sqlx::PgPool) -> Result<(uuid::Uuid, uuid::Uuid), sqlx:
     sqlx::query(
         "insert into extractor.extraction_runs
              (run_id, command_id, operation_id, owner_id, correlation_id, source_id,
-              status, policy_version, normalizer_version, parser_version, queued_at, started_at)
-         values ($1, $2, $3, $4, $5, $6, 'running', 'ssrf-v1', 'url-v1', 'html-v1', now(), now())",
+              status, policy_version, normalizer_version, parser_version, queued_at, started_at, producer)
+         values ($1, $2, $3, $4, $5, $6, 'running', 'ssrf-v1', 'url-v1', 'html-v1', now(), now(), 'ratatoskr-platform')",
     )
     .bind(run_id)
     .bind(command_id)

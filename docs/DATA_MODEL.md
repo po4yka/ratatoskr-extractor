@@ -8,8 +8,8 @@ Implemented records:
 - `fetches`: final URL, status, media type, the encoding the header named, sizes, attempts, cache
   outcome and validators, time.
 - `artifacts`: `BlobRef` fields of the raw source, Document IR, diagnostics and archived media.
-- `extraction_runs`: versions, policy, lifecycle, operation/correlation, and the blob claim of a blob
-  capture.
+- `extraction_runs`: versions, policy, lifecycle, operation/correlation, the service that sent the command, and the
+  blob claim of a blob capture.
 - `candidates`: extractor version, metrics, score, reasons, artifact relation, and the one selected
   marker of a run.
 - `provider_resolutions`: the ordered provider, link-post, fallback and render-policy steps of a run.
@@ -17,7 +17,8 @@ Implemented records:
 - `render_budgets`: the number of render commands published per UTC day.
 - `operation_cancels`: the operations whose owner asked for a cancel in the last 8 days, also those
   that no run of this service belongs to.
-- `outbox_events`, `inbox_events`.
+- `outbox`, `inbox`: the messages to publish and the consumed commands. The crate
+  `ratatoskr-service-runtime` defines both tables and deletes old rows, so no table refers to them.
 
 Host-strategy learning remains planned and has no table.
 

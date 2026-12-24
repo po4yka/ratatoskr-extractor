@@ -263,7 +263,7 @@ contract wrapper `ContentDocumentExtracted` (the document plus the Document IR `
 
 The extractor and the browser worker each run under a narrow nkey identity and never create bus
 topology: Edge provisions the streams, the fixed durables and the completions bucket, and a process
-that finds one missing refuses to become ready. Each connection replies on its own inbox prefix,
+that finds one missing is not ready. Each connection replies on its own inbox prefix,
 `_INBOX_extractor` for the extractor and `_INBOX_extractor_browser_worker` for the worker, and the
 identity may subscribe to nothing else, so a compromised service cannot read another service's
 JetStream deliveries. See `deploy/README.md`.
@@ -278,13 +278,15 @@ Every fact leaves through the transactional outbox, and a row ends in exactly on
 
 - published: the JetStream acknowledgement arrived and `published_at` is set;
 - retried: any transient failure (broker unreachable, publish refused, acknowledgement timeout)
-  records the attempt and a safe error class and backs off `min(300, 2^attempts)` seconds. A
-  transient failure never dead-letters a row, so an outage of any length ends with the row
-  published;
+  records the attempt and a safe error class, and the wait doubles from 2 seconds to 300 seconds. A
+  transient failure never gives a row up, so an outage of any length ends with the row published;
 - undeliverable: the serialized envelope is larger than the connected server's `max_payload` minus
-  1 KiB, which no retry can fix. The row gets `dead_lettered_at` and `last_error =
-  'payload_too_large'` at once, the pass continues with the next row, and
-  `ratatoskr_extractor_outbox_undeliverable_total{class}` counts it.
+  1 KiB, which no retry can fix. The row gets `undeliverable_at` and `last_error =
+  'payload_too_large'` at once, the pass continues with the next row, and the gauge
+  `ratatoskr_extractor_outbox_undeliverable` counts it.
+
+A published row is deleted after 24 hours. The relay, the outbox and the inbox come from the crate
+`ratatoskr-service-runtime` of `ratatoskr-contracts`.
 
 The broker limit is 8 MiB, set as `max_payload` in Platform's `ratatoskr.conf`. The extractor also
 refuses to enqueue a `content.document.extracted.v1` whose serialized envelope exceeds
@@ -292,10 +294,9 @@ refuses to enqueue a `content.document.extracted.v1` whose serialized envelope e
 `partially_succeeded` with the warning `content.document.not_ingested` and still names the extracted
 document, so the user is not told about a success whose document Knowledge never receives.
 
-`/health/ready` is 503 while the publisher is stuck: the last pass attempted a publish, at least one
-publish failed, and the oldest unpublished row has failed three times or is older than 300 seconds.
-It returns to 200 after a pass that publishes every due row or finds none. The relay never stops and
-never exits because of it, and an undeliverable row never counts. A publish the broker refuses does
+`/health/ready` is 503 while the relay is stuck: the oldest unpublished row has failed three times,
+or has failed and is older than 300 seconds. It returns to 200 when that row is published. The relay
+never stops because of it, and an undeliverable row never counts. A publish the broker refuses does
 not reach the client as an error: it appears as a missing acknowledgement, so the only place the
 reason shows is a `Publish Violation` line in the NATS server log.
 
@@ -310,9 +311,8 @@ ratatoskr_extractor_fetch_bytes_total{representation}
 ratatoskr_fetch_results_total{cache}
 ratatoskr_extractor_commands_total{outcome}
 ratatoskr_extractor_cancels_total{outcome}
-ratatoskr_extractor_outbox_publications_total{outcome}
-ratatoskr_extractor_outbox_undeliverable_total{class}
-ratatoskr_extractor_outbox_publisher_unhealthy_total{class}
+ratatoskr_extractor_outbox_pending
+ratatoskr_extractor_outbox_undeliverable
 ratatoskr_extractor_documents_not_ingested_total
 ratatoskr_extractor_runs_total{outcome}
 ratatoskr_extractor_parse_duration_seconds

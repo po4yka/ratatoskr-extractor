@@ -1,62 +1,52 @@
 //! Durable command consumption: captures and operation cancels.
 
-use async_nats::jetstream::consumer::{Consumer, pull};
-use futures_util::StreamExt as _;
+use ratatoskr_service_runtime::{Disposition, Inbox, Incoming, Processor, Supervisor};
 use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
 
 use crate::topology::{self, CommandDurable};
-use crate::{ConsumeError, NatsPublisher, consume_cancel, consume_capture};
+use crate::{BusConnection, ConsumeError, Reception, consume_cancel, consume_capture, outbox};
 
-/// Outcome of one joined command-consumer run.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct ConsumerReport {
-    /// New commands applied.
-    pub applied: usize,
-    /// Inbox duplicates absorbed.
-    pub duplicates: usize,
-    /// Poison commands acknowledged.
-    pub malformed: usize,
-    /// Transient deliveries left for redelivery.
-    pub failed: usize,
-}
-
-/// Consumes capture commands until cancellation and acknowledges only durable outcomes.
+/// Starts the consumers of the two command durables in `tasks`.
 ///
-/// With `provision_topology` false the capture durable must already exist as Edge specified it; it
-/// is fetched and verified, never created. With it true (an unauthenticated development broker
-/// only) the stream and durable are created when absent.
+/// They look their durables up and never create them. While a durable is absent or differs from its
+/// specification, its component is down and the lookup is repeated.
 ///
 /// # Errors
 ///
-/// Returns [`crate::PublishError`] when the durable is absent or different (verified mode) or when
-/// stream or durable setup fails (provisioning mode).
-pub async fn run_command_consumer(
-    publisher: &NatsPublisher,
+/// `sqlx::Error` when the schema name is refused, which the tests rule out.
+pub fn spawn_consumers(
+    tasks: &mut Supervisor,
+    bus: &BusConnection,
     pool: &PgPool,
-    durable_name: &str,
-    provision_topology: bool,
-    cancellation: CancellationToken,
-) -> Result<ConsumerReport, crate::PublishError> {
-    let durable = CommandDurable::capture(durable_name);
-    let consumer = open(publisher, &durable, provision_topology).await?;
-    run(consumer, pool, Command::Capture, cancellation).await
+    capture_durable: &str,
+) -> Result<(), sqlx::Error> {
+    for (durable, processor) in [
+        (
+            CommandDurable::capture(capture_durable),
+            CommandProcessor::captures(pool)?,
+        ),
+        (CommandDurable::CANCEL, CommandProcessor::cancels(pool)?),
+    ] {
+        tasks.spawn_consumer(bus.client().clone(), durable.spec(), processor);
+    }
+    Ok(())
 }
 
-/// Consumes operation cancels until `cancellation`, in the same way as [`run_command_consumer`].
+/// Reports in `tasks` whether the durable of the render results is there, as Edge specified it.
 ///
-/// # Errors
-///
-/// Returns [`crate::PublishError`] when the durable is absent or different (verified mode) or when
-/// stream or durable setup fails (provisioning mode).
-pub async fn run_cancel_consumer(
-    publisher: &NatsPublisher,
-    pool: &PgPool,
-    provision_topology: bool,
-    cancellation: CancellationToken,
-) -> Result<ConsumerReport, crate::PublishError> {
-    let consumer = open(publisher, &CommandDurable::CANCEL, provision_topology).await?;
-    run(consumer, pool, Command::Cancel, cancellation).await
+/// A render reads that durable only while it waits for a result, so without this component a
+/// missing durable would show only as failed renders.
+pub fn spawn_render_awaits_check(tasks: &mut Supervisor, bus: &BusConnection) {
+    let context = bus.context().clone();
+    tasks.spawn(topology::RENDER_AWAITS_DURABLE, move |attempt| {
+        let context = context.clone();
+        async move {
+            topology::render_awaits_consumer(&context).await?;
+            attempt.component.ready();
+            attempt.shutdown.cancelled().await;
+            Ok(())
+        }
+    });
 }
 
 /// What the messages of one durable ask for.
@@ -80,101 +70,62 @@ impl Command {
             Self::Cancel => "ratatoskr_extractor_cancels_total",
         }
     }
-
-    fn count(self, outcome: &'static str) {
-        metrics::counter!(self.counter(), "outcome" => outcome).increment(1);
-    }
-
-    async fn consume(
-        self,
-        pool: &PgPool,
-        subject: &str,
-        payload: &[u8],
-    ) -> Result<crate::Reception, ConsumeError> {
-        match self {
-            Self::Capture => consume_capture(pool, subject, payload).await,
-            Self::Cancel => consume_cancel(pool, subject, payload).await,
-        }
-    }
 }
 
-async fn open(
-    publisher: &NatsPublisher,
-    durable: &CommandDurable<'_>,
-    provision_topology: bool,
-) -> Result<Consumer<pull::Config>, crate::PublishError> {
-    if !provision_topology {
-        return topology::command_consumer(publisher.context(), durable)
-            .await
-            .map_err(crate::PublishError::new);
-    }
-    publisher.ensure_command_stream().await?;
-    publisher
-        .context()
-        .get_stream(crate::COMMAND_STREAM)
-        .await
-        .map_err(crate::PublishError::new)?
-        .get_or_create_consumer(durable.name, durable.config())
-        .await
-        .map_err(crate::PublishError::new)
-}
-
-async fn run(
-    consumer: Consumer<pull::Config>,
-    pool: &PgPool,
+/// Applies the commands of one durable and counts what became of them.
+#[derive(Debug)]
+pub struct CommandProcessor {
+    pool: PgPool,
+    inbox: Inbox,
     command: Command,
-    cancellation: CancellationToken,
-) -> Result<ConsumerReport, crate::PublishError> {
-    let mut messages = consumer
-        .messages()
-        .await
-        .map_err(crate::PublishError::new)?;
-    let mut report = ConsumerReport::default();
-    loop {
-        let message = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => break,
-            next = messages.next() => next,
-        };
-        let Some(message) = message else { break };
-        let message = match message {
-            Ok(message) => message,
-            Err(error) => {
-                report.failed += 1;
-                tracing::warn!(command = command.name(), error = %error, "command delivery failed");
-                continue;
-            }
-        };
-        let subject = message.subject.to_string();
-        match command.consume(pool, &subject, &message.payload).await {
-            Ok(crate::Reception::Applied) => {
-                report.applied += 1;
-                command.count("applied");
-            }
-            Ok(crate::Reception::Duplicate) => {
-                report.duplicates += 1;
-                command.count("duplicate");
-            }
-            Err(error) if should_redeliver(&error) => {
-                report.failed += 1;
-                command.count("failed");
-                tracing::warn!(command = command.name(), error = %error, "command persistence failed");
-                continue;
-            }
-            Err(error) => {
-                report.malformed += 1;
-                command.count("rejected");
-                tracing::warn!(command = command.name(), error = %error, "command was rejected");
-            }
-        }
-        if let Err(error) = message.ack().await {
-            report.failed += 1;
-            tracing::warn!(command = command.name(), error = %error, "command acknowledgement failed");
-        }
-    }
-    Ok(report)
 }
 
-const fn should_redeliver(error: &ConsumeError) -> bool {
-    matches!(error, ConsumeError::Database(_))
+impl CommandProcessor {
+    /// Applies capture commands.
+    ///
+    /// # Errors
+    ///
+    /// `sqlx::Error` when the schema name is refused, which the tests rule out.
+    pub fn captures(pool: &PgPool) -> Result<Self, sqlx::Error> {
+        Self::new(pool, Command::Capture)
+    }
+
+    /// Applies cancels of operations.
+    ///
+    /// # Errors
+    ///
+    /// `sqlx::Error` when the schema name is refused, which the tests rule out.
+    pub fn cancels(pool: &PgPool) -> Result<Self, sqlx::Error> {
+        Self::new(pool, Command::Cancel)
+    }
+
+    fn new(pool: &PgPool, command: Command) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            pool: pool.clone(),
+            inbox: outbox::inbox()?,
+            command,
+        })
+    }
+}
+
+impl Processor for CommandProcessor {
+    async fn process(&self, message: &Incoming) -> Disposition {
+        let (subject, payload) = (message.subject.as_str(), message.payload.as_slice());
+        let result = match self.command {
+            Command::Capture => consume_capture(&self.pool, subject, payload).await,
+            Command::Cancel => consume_cancel(&self.pool, subject, payload).await,
+        };
+        let (outcome, disposition) = match &result {
+            Ok(Reception::Applied) => ("applied", Disposition::Done),
+            Ok(Reception::Duplicate) => ("duplicate", Disposition::Done),
+            Err(ConsumeError::Database(_)) => ("failed", Disposition::Retry),
+            Err(_) => ("rejected", Disposition::Reject("invalid_command")),
+        };
+        metrics::counter!(self.command.counter(), "outcome" => outcome).increment(1);
+        if let Err(error) = result {
+            tracing::warn!(command = self.command.name(), outcome, %error, "a command was not applied");
+        }
+        self.inbox.clean_up(&self.pool).await;
+        disposition
+    }
 }

@@ -98,7 +98,7 @@ async fn empty_shell_escalates_and_completes_from_rendered_dom()
         nkey_seed_path: None,
         provision_topology: true,
     };
-    let events_publisher = extractor_eventing::NatsPublisher::connect(&nats_url()).await?;
+    let events_publisher = extractor_eventing::BusConnection::connect(&nats_url()).await?;
     events_publisher.ensure_event_stream().await?;
     let worker_task = tokio::spawn(browser_worker::run_render_consumer(
         jetstream::new(nats_client.clone()),
@@ -125,7 +125,7 @@ async fn empty_shell_escalates_and_completes_from_rendered_dom()
             r.status,
             (select count(*) from extractor.artifacts a where a.run_id = r.run_id
                 and a.kind = 'document_ir'),
-            (select count(*) from extractor.outbox_events o
+            (select count(*) from extractor.outbox o
                 where o.subject = 'evt.content.document.extracted.v1')
            from extractor.extraction_runs r where r.run_id = $1",
     )
@@ -136,7 +136,7 @@ async fn empty_shell_escalates_and_completes_from_rendered_dom()
     assert_eq!(facts.1, 1);
     assert_eq!(facts.2, 1);
     let event: String = sqlx::query_scalar(
-        "select payload::text from extractor.outbox_events
+        "select payload::text from extractor.outbox
           where subject = 'evt.content.document.extracted.v1'",
     )
     .fetch_one(pool)
@@ -397,14 +397,6 @@ async fn queue_direct(
         .unwrap_or("localhost")
         .to_owned();
     sqlx::query(
-        "insert into extractor.inbox_events (command_id, subject, command_type, producer, received_at)
-         values ($1, 'cmd.content.capture.requested.v1', 'content.capture.requested.v1',
-                 'ratatoskr-platform', transaction_timestamp())",
-    )
-    .bind(command_id)
-    .execute(pool)
-    .await?;
-    sqlx::query(
         "insert into extractor.sources
              (source_id, owner_id, original_url, normalized_url, canonical_url, host,
               classification, created_at)
@@ -420,9 +412,9 @@ async fn queue_direct(
     sqlx::query(
         "insert into extractor.extraction_runs
              (run_id, command_id, operation_id, owner_id, correlation_id, source_id,
-              status, policy_version, normalizer_version, parser_version, queued_at)
+              status, policy_version, normalizer_version, parser_version, queued_at, producer)
           values ($1, $2, $3, $4, $5, $6, 'queued', 'ssrf-v1', 'url-v1', 'html-v1',
-                  transaction_timestamp())",
+                  transaction_timestamp(), 'ratatoskr-platform')",
     )
     .bind(run_id)
     .bind(command_id)

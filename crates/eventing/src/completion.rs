@@ -13,12 +13,11 @@ use ratatoskr_identifiers::{
 use ratatoskr_operation_contracts::{
     OperationReported, OperationResultKind, OperationResultRef, OperationStage, OperationStatus,
 };
+use ratatoskr_service_runtime::OutboxMessage;
 use sqlx::{PgPool, PgTransaction};
 
 use crate::terminal::{self, ResolutionStep};
-use crate::{
-    CompletedFetch, Completion, ConsumeError, PRODUCER, QueuedRun, REPORT_SUBJECT, cancel,
-};
+use crate::{CompletedFetch, Completion, ConsumeError, PRODUCER, QueuedRun, cancel, outbox};
 
 /// Atomically records a terminal safe failure and its operation report.
 ///
@@ -36,12 +35,12 @@ pub async fn fail_run(
         return Err(ConsumeError::InvalidRunState);
     }
     let mut transaction = pool.begin().await?;
-    let context = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, uuid::Uuid, String)>(
+    let context = sqlx::query_as::<_, CompletionRow>(
         "update extractor.extraction_runs
             set status = 'failed', completed_at = transaction_timestamp(),
                 last_error_class = $2, claimed_until = null, claimed_by = null
           where run_id = $1 and status = 'running'
-          returning command_id, operation_id, owner_id, correlation_id",
+          returning command_id, operation_id, owner_id, correlation_id, producer",
     )
     .bind(run_id)
     .bind(failure_class)
@@ -130,7 +129,7 @@ pub(crate) async fn enqueue_end_report(
         warnings: Vec::new(),
         extensions: Extensions::new(),
     })?;
-    enqueue_event(transaction, context, REPORT_SUBJECT, &envelope).await
+    enqueue_event(transaction, &envelope).await
 }
 
 /// Atomically commits one completed document and its event facts.
@@ -236,12 +235,12 @@ async fn complete(
         return Ok(Completion::Cancelled);
     }
     let mut transaction = pool.begin().await?;
-    let context = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, uuid::Uuid, String)>(
+    let context = sqlx::query_as::<_, CompletionRow>(
         "update extractor.extraction_runs
             set status = 'succeeded', completed_at = transaction_timestamp(),
                 claimed_until = null, claimed_by = null
           where run_id = $1 and status = 'running'
-          returning command_id, operation_id, owner_id, correlation_id",
+          returning command_id, operation_id, owner_id, correlation_id, producer",
     )
     .bind(run_id)
     .fetch_optional(&mut *transaction)
@@ -369,12 +368,12 @@ async fn reject(
     let raw_length =
         i64::try_from(raw_blob.length_bytes).map_err(|_| ConsumeError::InvalidArtifact)?;
     let mut transaction = pool.begin().await?;
-    let context = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, uuid::Uuid, String)>(
+    let context = sqlx::query_as::<_, CompletionRow>(
         "update extractor.extraction_runs
             set status = 'failed', completed_at = transaction_timestamp(),
                 last_error_class = $2, claimed_until = null, claimed_by = null
           where run_id = $1 and status = 'running'
-          returning command_id, operation_id, owner_id, correlation_id",
+          returning command_id, operation_id, owner_id, correlation_id, producer",
     )
     .bind(run_id)
     .bind(failure_class)
@@ -487,22 +486,25 @@ pub async fn store_document_ir(
         .map_err(ConsumeError::ArtifactStore)
 }
 
-type CompletionRow = (uuid::Uuid, uuid::Uuid, uuid::Uuid, String);
+/// The command, operation, owner, correlation and producer that a run stores of its capture.
+pub(crate) type CompletionRow = (uuid::Uuid, uuid::Uuid, uuid::Uuid, String, String);
 
 pub(crate) struct CompletionContext {
     command: uuid::Uuid,
     operation: uuid::Uuid,
     owner: uuid::Uuid,
     correlation: String,
+    producer: String,
 }
 
 impl From<CompletionRow> for CompletionContext {
-    fn from((command, operation, owner, correlation): CompletionRow) -> Self {
+    fn from((command, operation, owner, correlation, producer): CompletionRow) -> Self {
         Self {
             command,
             operation,
             owner,
             correlation,
+            producer,
         }
     }
 }
@@ -536,12 +538,7 @@ async fn enqueue_completion_events(
     let tenant_id = TenantRef::parse(&format!("user:{}", context.owner))?;
     let causation_id = EntityRef::parse(&format!("command:{}", context.command))?;
 
-    let issuer: String =
-        sqlx::query_scalar("select producer from extractor.inbox_events where command_id = $1")
-            .bind(context.command)
-            .fetch_one(&mut **transaction)
-            .await?;
-    let handed_over = issuer == ANALYSIS_ISSUER;
+    let handed_over = context.producer == ANALYSIS_ISSUER;
 
     let fact = ContentDocumentExtracted {
         document: document.clone(),
@@ -564,7 +561,7 @@ async fn enqueue_completion_events(
         extensions: Extensions::new(),
     };
     let ingested =
-        enqueue_document_fact(transaction, context, document_event, fact, max_event_bytes).await?;
+        enqueue_document_fact(transaction, document_event, fact, max_event_bytes).await?;
 
     let event_id = EventId::new_v7();
     let mut report_event = EventEnvelope {
@@ -618,14 +615,13 @@ async fn enqueue_completion_events(
         .validate()
         .map_err(|_| ConsumeError::InvalidPayload)?;
     report_event.set_payload(&report)?;
-    enqueue_event(transaction, context, REPORT_SUBJECT, &report_event).await?;
+    enqueue_event(transaction, &report_event).await?;
     Ok(ingested)
 }
 
 /// Enqueues the document fact unless it is larger than `max_event_bytes`. Returns whether it did.
 async fn enqueue_document_fact(
     transaction: &mut PgTransaction<'_>,
-    context: &CompletionContext,
     mut envelope: EventEnvelope,
     fact: ContentDocumentExtracted,
     max_event_bytes: usize,
@@ -642,7 +638,8 @@ async fn enqueue_document_fact(
         serialized_bytes = serialized_len(&value)?;
         if serialized_bytes <= max_event_bytes {
             let subject = "evt.content.document.extracted.v1";
-            enqueue_json(transaction, context, subject, event_id, &value).await?;
+            let message = OutboxMessage::new(event_id.0, subject, value);
+            outbox::enqueue(transaction, &message).await?;
             return Ok(true);
         }
     }
@@ -674,40 +671,7 @@ fn serialized_len(value: &impl serde::Serialize) -> Result<usize, serde_json::Er
 
 async fn enqueue_event(
     transaction: &mut PgTransaction<'_>,
-    context: &CompletionContext,
-    subject: &str,
     envelope: &EventEnvelope,
 ) -> Result<(), ConsumeError> {
-    enqueue_json(
-        transaction,
-        context,
-        subject,
-        envelope.event_id,
-        &serde_json::to_value(envelope)?,
-    )
-    .await
-}
-
-async fn enqueue_json(
-    transaction: &mut PgTransaction<'_>,
-    context: &CompletionContext,
-    subject: &str,
-    event_id: EventId,
-    payload: &serde_json::Value,
-) -> Result<(), ConsumeError> {
-    sqlx::query(
-        "insert into extractor.outbox_events
-             (outbox_id, message_id, causation_command_id, operation_id, subject, payload,
-              enqueued_at, next_attempt_at)
-         values ($1, $2, $3, $4, $5, $6, transaction_timestamp(), transaction_timestamp())",
-    )
-    .bind(uuid::Uuid::now_v7())
-    .bind(event_id.0)
-    .bind(context.command)
-    .bind(context.operation)
-    .bind(subject)
-    .bind(payload)
-    .execute(&mut **transaction)
-    .await?;
-    Ok(())
+    Ok(outbox::enqueue(transaction, &OutboxMessage::event(envelope)?).await?)
 }

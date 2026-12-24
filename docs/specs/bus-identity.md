@@ -6,7 +6,8 @@ What the extractor and the browser worker may do on NATS, and who creates the to
 
 - `ratatoskr-edge` creates the streams, the durables and the bucket. The extractor creates them only with `bus.provision_topology`, which is off by default, is for a development broker, and is refused together with an nkey seed.
 - Without provisioning, the capture durable has the fixed name `ratatoskr_extractor_capture`. Another name is accepted only with provisioning.
-- When a stream or a durable is missing, the extractor never becomes ready. It exits with an error that names the durable and says to start `ratatoskr-edge` first, and its supervisor restarts it.
+- When a durable is missing or differs from the table, the extractor is not ready. The log names the durable, and `/health/ready` names it too. The extractor keeps running, looks again after 1 to 30 seconds, and becomes ready without a restart. It never creates or changes a durable.
+- The extractor also starts while the bus is down. It tries to connect again after 1 to 30 seconds, and reads the seed file for each attempt.
 
 | Durable | Filter | Settings |
 |---|---|---|
@@ -15,7 +16,7 @@ What the extractor and the browser worker may do on NATS, and who creates the to
 | `ratatoskr_extractor_render_awaits` | `evt.content.render.>` | no ack, new messages only |
 | `ratatoskr_browser_worker` | `cmd.content.render.requested.v1` | explicit ack, 5 min ack wait, 12 deliveries |
 
-Tests: `crates/core/tests/config.rs`, `crates/eventing/tests/authorized_bus.rs`.
+Tests: `crates/core/tests/config.rs`, `crates/eventing/tests/authorized_bus.rs`, `services/extractor/tests/admin.rs`.
 
 ## Extractor permissions
 

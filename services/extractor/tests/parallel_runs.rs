@@ -55,6 +55,7 @@ impl Fixture {
                 true,
             ),
             admission: AdmissionController::new(),
+            memory: MemoryBudget::new(config.worker.memory_budget_bytes),
             config,
         };
         Ok(Self {
@@ -244,6 +245,23 @@ async fn a_page_is_not_parsed_before_its_memory_is_free() -> TestResult {
     Ok(())
 }
 
+/// A worker that failed is started again in the same process, where its old parsers may still run.
+#[tokio::test]
+async fn a_restarted_worker_counts_the_parsers_of_its_former_runs() -> TestResult {
+    let fixture = Fixture::create(vec![page()]).await?;
+    fixture.queue(1).await?;
+    let former = fixture.worker.memory.for_run();
+    former.reserve(u64::MAX).await;
+
+    let worker = fixture.start();
+    fixture.wait_for("running", 1).await?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(fixture.count("running").await?, 1, "no memory is free");
+    drop(former);
+    fixture.wait_for("succeeded", 1).await?;
+    fixture.stop(worker).await
+}
+
 /// Records a cancel of every run without touching the runs, as when a claim and a cancel overlap.
 async fn request_cancels(pool: &sqlx::PgPool, runs: i64) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -271,7 +289,7 @@ async fn a_cancel_stops_a_run_in_progress_and_frees_its_slot() -> TestResult {
     fixture.wait_for("cancelled", 1).await?;
     fixture.wait_for("succeeded", 1).await?;
     let reported: i64 = sqlx::query_scalar(
-        "select count(*) from extractor.outbox_events
+        "select count(*) from extractor.outbox
           where payload #>> '{payload,status}' = 'cancelled'",
     )
     .fetch_one(&fixture.worker.pool)
@@ -353,14 +371,6 @@ async fn queue_direct(pool: &sqlx::PgPool, url: &str) -> Result<(), sqlx::Error>
     let owner_id = uuid::Uuid::now_v7();
     let source_id = uuid::Uuid::now_v7();
     sqlx::query(
-        "insert into extractor.inbox_events (command_id, subject, command_type, producer, received_at)
-         values ($1, 'cmd.content.capture.requested.v1', 'content.capture.requested.v1',
-                 'ratatoskr-platform', transaction_timestamp())",
-    )
-    .bind(command_id)
-    .execute(pool)
-    .await?;
-    sqlx::query(
         "insert into extractor.sources
              (source_id, owner_id, original_url, normalized_url, canonical_url, host,
               classification, created_at)
@@ -374,9 +384,9 @@ async fn queue_direct(pool: &sqlx::PgPool, url: &str) -> Result<(), sqlx::Error>
     sqlx::query(
         "insert into extractor.extraction_runs
              (run_id, command_id, operation_id, owner_id, correlation_id, source_id,
-              status, policy_version, normalizer_version, parser_version, queued_at)
+              status, policy_version, normalizer_version, parser_version, queued_at, producer)
          values ($1, $2, $3, $4, $5, $6, 'queued', 'ssrf-v1', 'url-v1', 'html-v1',
-                 clock_timestamp())",
+                 clock_timestamp(), 'ratatoskr-platform')",
     )
     .bind(uuid::Uuid::now_v7())
     .bind(command_id)

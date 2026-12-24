@@ -5,10 +5,10 @@ How a capture command becomes one durable run, and how its result leaves the ser
 ## Intake
 
 - Commands are consumed at least once, from the start of the stream, so a command published before the consumer existed is not lost.
-- The inbox row, the source, the queued run and the `queued` operation report commit in one transaction. The command id is the deduplication key: a repeated command gives one inbox row and one run.
+- The inbox row, the source, the queued run and the `queued` operation report commit in one transaction. The command id is the deduplication key: a repeated command gives one inbox row and one run. The inbox forgets a command after 8 days, one day after the streams do. The run keeps the command id and absorbs a repetition for ever.
 - No network or parser work runs while that transaction is open.
 - The run stores the parser version of its class: `html-v2`, `pdf-v1`, `youtube-v1` or `providers-v2`. The number rises when the same bytes can give another document. The provider class follows the HTML class, because a link post is read by the HTML converter. The version is a record and never a key: it is not in the document id, and a repeated capture is not compared with an earlier run.
-- A database failure leaves the command for redelivery.
+- A database failure leaves the command for redelivery, after 2 seconds and then after twice as long each time, up to 5 minutes. A capture is given up after 12 deliveries, so a database that is down for less than about 20 minutes loses none.
 
 Tests: `crates/eventing/tests/inbox.rs`, `services/extractor/tests/command_pipeline.rs`.
 
@@ -25,6 +25,7 @@ Tests: `crates/eventing/tests/inbox.rs`, `services/extractor/tests/command_pipel
 - The part is an estimate from the size of the input, a page, a provider payload or a caption track: 800 times its bytes up to 160 MiB, or 72 times its bytes when that is more. The size does not show how dense a page is, and a page of very short blocks needs the most. So at most three pages above 200 KiB are parsed at the same time. A PDF takes the whole budget, because the size of compressed streams does not show what the parser needs.
 - A part above the budget counts as the whole budget. Such a run is not refused: it waits until no other run parses.
 - Runs get memory in the order in which they asked. A run returns its old part before it asks for a new one, so runs never block each other.
+- The budget belongs to the process. A worker that starts again after a failure still counts the parsers of its former runs, because a parser thread cannot be stopped.
 - The estimate does not limit the allocator. The hard limit is `MemoryMax` of the systemd unit, which also sets `MALLOC_ARENA_MAX=2`; without that setting glibc keeps several times the memory that is in use.
 
 Tests: `services/extractor/tests/parallel_runs.rs`.
@@ -72,7 +73,8 @@ Tests: `crates/eventing/tests/completion.rs`.
 
 ## Publication
 
-- The publisher claims rows with a 30 s lease, at most `bus.outbox_batch_size` in a pass. A row is published only after JetStream acknowledges it. The message id is also the `Nats-Msg-Id`, so a repeated publish is deduplicated.
-- The consumer, the worker and the publisher stop through one cancellation tree and are joined before shutdown completes.
+- The relay, the outbox and the inbox are those of `ratatoskr-service-runtime`. Its [spec](https://github.com/po4yka/ratatoskr-contracts/blob/main/docs/specs/service-runtime.md) has the leases, the delays and the restart of a task that stopped.
+- A pass takes at most `bus.outbox_batch_size` messages, and the relay looks for new ones every `bus.poll_interval_ms`. A message that fails does not hold up the later ones. The message id is random and is also the `Nats-Msg-Id`.
+- A published message stays in the table for 24 hours. Waiting and undeliverable messages stay until they are published or a person removes them. No table refers to a row of the outbox or the inbox.
 
-Tests: `crates/eventing/tests/outbox.rs`, `services/extractor/tests/shutdown.rs`.
+Tests: `crates/eventing/tests/outbox.rs`, `crates/persistence/tests/messaging_tables.rs`.

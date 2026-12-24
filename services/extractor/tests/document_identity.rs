@@ -113,15 +113,6 @@ impl Fixture {
         let operation_id = uuid::Uuid::now_v7();
         let source_id = uuid::Uuid::now_v7();
         sqlx::query(
-            "insert into extractor.inbox_events
-                 (command_id, subject, command_type, producer, received_at)
-             values ($1, 'cmd.content.capture.requested.v1', 'content.capture.requested.v1',
-                     'ratatoskr-platform', transaction_timestamp())",
-        )
-        .bind(command_id)
-        .execute(pool)
-        .await?;
-        sqlx::query(
             "insert into extractor.sources
                  (source_id, owner_id, original_url, normalized_url, canonical_url, host,
                   classification, created_at)
@@ -135,9 +126,9 @@ impl Fixture {
         sqlx::query(
             "insert into extractor.extraction_runs
                  (run_id, command_id, operation_id, owner_id, correlation_id, source_id,
-                  status, policy_version, normalizer_version, parser_version, queued_at)
+                  status, policy_version, normalizer_version, parser_version, queued_at, producer)
              values ($1, $2, $3, $4, $5, $6, 'queued', 'ssrf-v1', 'url-v1', 'html-v1',
-                     transaction_timestamp())",
+                     transaction_timestamp(), 'ratatoskr-platform')",
         )
         .bind(uuid::Uuid::now_v7())
         .bind(command_id)
@@ -178,8 +169,9 @@ impl Fixture {
                 .await?;
         assert_eq!(status, "succeeded");
         let payload: serde_json::Value = sqlx::query_scalar(
-            "select payload from extractor.outbox_events
-              where subject = 'evt.content.document.extracted.v1' and operation_id = $1",
+            "select payload from extractor.outbox
+              where subject = 'evt.content.document.extracted.v1'
+                and payload #>> '{payload,operation_id}' = $1::text",
         )
         .bind(operation_id)
         .fetch_one(pool)

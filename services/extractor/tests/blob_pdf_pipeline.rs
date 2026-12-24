@@ -152,7 +152,7 @@ async fn blob_pdf_run_completes_end_to_end() -> Result<(), Box<dyn std::error::E
     assert_eq!(fixture.outcome(&run).await?, ("succeeded".to_owned(), None));
     let urn = format!("urn:ratatoskr:blob:sha256:{}", peer.digest.hex.as_str());
     let payload: serde_json::Value = sqlx::query_scalar(
-        "select payload from extractor.outbox_events
+        "select payload from extractor.outbox
           where subject = 'evt.content.document.extracted.v1'",
     )
     .fetch_one(pool)
@@ -199,7 +199,7 @@ async fn blob_pdf_run_completes_end_to_end() -> Result<(), Box<dyn std::error::E
             .await?;
     assert_eq!(fetches, 0, "a blob run performs no network fetch");
     let reports: i64 = sqlx::query_scalar(
-        "select count(*) from extractor.outbox_events
+        "select count(*) from extractor.outbox
           where subject = 'evt.platform.operation.reported.v1'
             and payload->'payload'->>'stage' = 'analysis'",
     )
@@ -363,7 +363,7 @@ async fn blob_pdf_without_text_layer_records_pdf_no_text_layer()
         "select
             (select count(*) from extractor.artifacts where run_id = $1 and kind = 'raw_source'),
             (select count(*) from extractor.fetches where run_id = $1),
-            (select count(*) from extractor.outbox_events
+            (select count(*) from extractor.outbox
               where subject = 'evt.content.document.extracted.v1')",
     )
     .bind(run.run_id)
@@ -376,7 +376,7 @@ async fn blob_pdf_without_text_layer_records_pdf_no_text_layer()
     );
     // The user learns why through the public code, not through the operator-only class name.
     let report: serde_json::Value = sqlx::query_scalar(
-        "select payload from extractor.outbox_events
+        "select payload from extractor.outbox
           where subject = 'evt.platform.operation.reported.v1'
             and payload->'payload'->>'status' = 'failed'",
     )

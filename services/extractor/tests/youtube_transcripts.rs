@@ -266,14 +266,6 @@ async fn queue_direct(
     let source_id = uuid::Uuid::now_v7();
     let run_id = uuid::Uuid::now_v7();
     sqlx::query(
-        "insert into extractor.inbox_events (command_id, subject, command_type, producer, received_at)
-         values ($1, 'cmd.content.capture.requested.v1', 'content.capture.requested.v1',
-                 'ratatoskr-platform', transaction_timestamp())",
-    )
-    .bind(command_id)
-    .execute(pool)
-    .await?;
-    sqlx::query(
         "insert into extractor.sources
              (source_id, owner_id, original_url, normalized_url, canonical_url, host,
               classification, created_at)
@@ -288,9 +280,9 @@ async fn queue_direct(
     sqlx::query(
         "insert into extractor.extraction_runs
              (run_id, command_id, operation_id, owner_id, correlation_id, source_id,
-              status, policy_version, normalizer_version, parser_version, queued_at)
+              status, policy_version, normalizer_version, parser_version, queued_at, producer)
          values ($1, $2, $3, $4, $5, $6, 'queued', 'ssrf-v1', 'url-v1', 'youtube-v1',
-                 transaction_timestamp())",
+                 transaction_timestamp(), 'ratatoskr-platform')",
     )
     .bind(run_id)
     .bind(command_id)

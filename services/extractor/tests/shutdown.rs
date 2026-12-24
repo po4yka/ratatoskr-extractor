@@ -5,11 +5,12 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use extractor_service::{AdmissionController, RuntimeHealth, ShutdownCoordinator, admin_router};
+use ratatoskr_service_runtime::Readiness;
 use tower::ServiceExt as _;
 
 #[tokio::test(start_paused = true)]
 async fn shutdown_refuses_new_work_before_the_deadline() -> Result<(), Box<dyn std::error::Error>> {
-    let health = RuntimeHealth::new();
+    let health = RuntimeHealth::new(Readiness::new());
     health.mark_ready();
     let admission = AdmissionController::new();
     let permit = admission.try_admit()?;
@@ -20,7 +21,7 @@ async fn shutdown_refuses_new_work_before_the_deadline() -> Result<(), Box<dyn s
     let shutdown = tokio::spawn(async move { coordinator.shutdown().await });
     tokio::task::yield_now().await;
 
-    let response = admin_router(health, String::new)
+    let response = admin_router(health, async || String::new())
         .oneshot(Request::get("/health/ready").body(Body::empty())?)
         .await?;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);

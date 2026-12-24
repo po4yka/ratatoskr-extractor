@@ -144,7 +144,7 @@ async fn document_event_payload_is_the_contract_type() -> Result<(), Box<dyn std
     .await?;
 
     let payload: serde_json::Value = sqlx::query_scalar(
-        "select payload from extractor.outbox_events
+        "select payload from extractor.outbox
           where subject = 'evt.content.document.extracted.v1'",
     )
     .fetch_one(database.database.pool())
@@ -258,7 +258,7 @@ async fn two_operations_over_one_digest_share_one_document()
     }
 
     let payloads: Vec<serde_json::Value> = sqlx::query_scalar(
-        "select payload from extractor.outbox_events
+        "select payload from extractor.outbox
           where subject = 'evt.content.document.extracted.v1'",
     )
     .fetch_all(pool)
@@ -381,7 +381,7 @@ async fn reported_operations(
     pool: &sqlx::PgPool,
 ) -> Result<Vec<OperationReported>, Box<dyn std::error::Error>> {
     let payloads: Vec<serde_json::Value> = sqlx::query_scalar(
-        "select payload from extractor.outbox_events
+        "select payload from extractor.outbox
           where subject = 'evt.platform.operation.reported.v1'",
     )
     .fetch_all(pool)
@@ -516,7 +516,7 @@ async fn an_oversize_document_is_reported_partial_and_no_event_is_enqueued()
     assert_eq!(completed.completion, Completion::Applied);
 
     let document_events: i64 = sqlx::query_scalar(
-        "select count(*) from extractor.outbox_events
+        "select count(*) from extractor.outbox
           where subject = 'evt.content.document.extracted.v1'",
     )
     .fetch_one(pool)
@@ -561,7 +561,7 @@ async fn published_document(
     pool: &sqlx::PgPool,
 ) -> Result<ContentDocumentExtracted, Box<dyn std::error::Error>> {
     let payload: serde_json::Value = sqlx::query_scalar(
-        "select payload from extractor.outbox_events
+        "select payload from extractor.outbox
           where subject = 'evt.content.document.extracted.v1'",
     )
     .fetch_one(pool)
@@ -644,7 +644,7 @@ async fn a_cancel_before_the_result_withholds_the_result() -> Result<(), Box<dyn
     assert_eq!(completed.completion, Completion::Cancelled);
 
     let facts: i64 = sqlx::query_scalar(
-        "select count(*) from extractor.outbox_events
+        "select count(*) from extractor.outbox
           where subject = 'evt.content.document.extracted.v1'",
     )
     .fetch_one(pool)
@@ -710,7 +710,7 @@ async fn verify_completion(
     assert_eq!(fetches, 1);
 
     let rows = sqlx::query(
-        "select subject, payload from extractor.outbox_events
+        "select subject, payload from extractor.outbox
           where subject = 'evt.content.document.extracted.v1'
              or payload->'payload'->>'status' = 'running'
           order by subject",
