@@ -13,6 +13,7 @@ Tests: `crates/youtube/tests/mapping.rs`.
 ## Requests
 
 - The canonical watch page is fetched once. When a caption track is selected, its timed-text document is fetched once. Both go through `safe-fetch.md`, and both payloads stay as raw artifacts. The second request is necessary because the track address exists only inside the page.
+- The tracks are read from `captions.playerCaptionsTracklistRenderer.captionTracks` of the `ytInitialPlayerResponse` object in the page. A track of the kind `asr` is a generated one. A page without that list has no track.
 - A track address is used only when it is HTTPS on one of the hosts above. Any other track is treated as absent and is never requested.
 
 Tests: `services/extractor/tests/youtube_transcripts.rs`, `crates/youtube/tests/player.rs`.

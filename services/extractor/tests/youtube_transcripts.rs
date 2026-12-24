@@ -18,10 +18,10 @@ fn watch_page() -> String {
          <script>var ytInitialPlayerResponse = {\
          \"videoDetails\": {\"title\": \"Fixture Video Title\", \
          \"author\": \"Example Channel\", \"lengthSeconds\": \"2123\"}, \
-         \"captions\": {\"playerCaptionTracks\": [{\
+         \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": [{\
          \"baseUrl\": \"https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ\", \
          \"languageCode\": \"en\", \
-         \"name\": {\"simpleText\": \"English\"}}]}}};</script>\
+         \"name\": {\"simpleText\": \"English\"}}]}}}};</script>\
          </body></html>"
         .to_owned()
 }
@@ -168,7 +168,8 @@ async fn video_without_tracks_is_rejected_with_typed_class()
         ScriptedResponse::chunks([bytes::Bytes::from(
             "<!DOCTYPE html><html><body><script>var ytInitialPlayerResponse = {\
          \"videoDetails\": {\"title\": \"No Captions\", \"author\": \"Chan\", \
-         \"lengthSeconds\": \"10\"}, \"captions\": {\"playerCaptionTracks\": []}};</script>\
+         \"lengthSeconds\": \"10\"}, \
+         \"captions\": {\"playerCaptionsTracklistRenderer\": {\"captionTracks\": []}}};</script>\
          </body></html>",
         )])
         .with_header(
