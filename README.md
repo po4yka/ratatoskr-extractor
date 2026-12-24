@@ -12,8 +12,7 @@
 > identity, retrieves a caption track under an explicit language preference (manual preferred
 > within a language), builds Document IR from transcript segments with extractor-owned timing
 > diagnostics, and archives media only behind a gated, byte-capped, retention-bounded
-> configuration, and an offline legacy-shadow comparison report with independent source-class
-> recommendations. OCR and delegated platform routes remain planned; scanned PDFs without a text
+> configuration. OCR and delegated platform routes remain planned; scanned PDFs without a text
 > layer are recorded as an explicit degraded outcome.
 
 > [!IMPORTANT]
@@ -29,7 +28,7 @@
 
 ## Role in Ratatoskr
 
-The legacy backend relies on a long fallback chain of overlapping HTTP, browser, sidecar, and LLM-driven scraper frameworks. Ratatoskr replaces that topology with one owned extraction pipeline and a separate, isolated Chromium process.
+Extraction is one owned pipeline and a separate, isolated Chromium process, not a fallback chain of overlapping HTTP, browser, sidecar, and LLM-driven scraper frameworks.
 
 This repository provides two deployables:
 
@@ -59,7 +58,7 @@ crates/test-support  deterministic local network and storage fixtures
 services/extractor   command consumer, fetch/parse worker, publisher, gated media archival, health,
                      and joined shutdown
 services/browser-worker  isolated Chromium rendering for escalated jobs
-tools/corpus         golden corpus, performance report, and legacy shadow comparison
+tools/corpus         golden corpus and performance report
 fuzz                 separate Cargo workspace with the HTML, PDF, and URL fuzz targets
 deploy               systemd unit, environment examples, and the database and bus grants
 ```
@@ -189,13 +188,6 @@ Reddit, and YouTube transcript cases; expected output changes require the explic
 `corpus-bless` command. Its performance baseline records throughput, p50/p95 latency, and native
 maximum RSS, with a 768 MiB ceiling aligned to the extractor service `MemoryHigh` budget.
 
-`shadow-report --check` separately compares web articles, YouTube transcripts, and X posts against
-committed observations captured from the read-only legacy archive. It reports legacy/current success
-rates, directional normalized-token content coverage, and block-kind statistics. A class receives
-`approve` only when current success is non-inferior and every jointly successful sample meets its
-coverage floor; an unsupported or regressed class is `hold`. This report does not switch traffic:
-owner approval and a separate cutover change are mandatory.
-
 ## Browser escalation
 
 The browser worker is invoked only when static retrieval cannot produce acceptable content. Today that
@@ -321,10 +313,9 @@ ratatoskr_extractor_parse_duration_seconds
 ```
 
 Candidate-score, selected-strategy, and browser metrics do not exist yet; those facts are stored with
-the run. The offline shadow report retains per-class comparison evidence without
-adding a second production extraction path.
+the run.
 
-## Golden corpus and migration
+## Golden corpus
 
 Four minimized synthetic calibration fixtures cover semantic, noisy, malformed, and login HTML. The
 committed offline corpus holds canonical expected Document IR for HTML, direct PDF, Hacker News,
@@ -338,8 +329,6 @@ cargo-fuzz targets and a bounded performance report. The remaining corpus expans
 - long reads;
 - deleted and error pages;
 - anti-bot responses.
-
-The legacy comparison is the offline `shadow-report`; no live traffic runs through both pipelines. A wider evaluation would also compare boilerplate, latency, network requests, browser launches, downloaded bytes, CPU time, and memory. Cutover proceeds by source class rather than waiting for universal support.
 
 ## Security invariants
 
@@ -365,8 +354,8 @@ The legacy comparison is the offline `shadow-report`; no live traffic runs throu
 
 The authoritative implemented-versus-planned sequence is
 [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). The extraction surface, supported
-provider/source adapters, browser worker, offline golden corpus, bounded fuzzing, performance
-reporting, and offline legacy shadow comparison are implemented.
+provider/source adapters, browser worker, offline golden corpus, bounded fuzzing, and performance
+reporting are implemented.
 
 ## Workspace integration
 
@@ -383,5 +372,5 @@ The ordinary HTML service path, parser, deterministic evaluator, small calibrati
 PDF extraction with typed encrypted/pathological failure modes, the Hacker News/Reddit provider
 adapters with link-post resolution and typed fall-through on provider response-content failures,
 and the isolated browser worker (fresh isolated context per job, denied heavy subresources, SSRF
-revalidation of every hop, finite budgets), plus offline corpus, fuzz, performance, and legacy
-shadow-comparison evidence, are implemented. OCR for scanned PDFs remains planned.
+revalidation of every hop, finite budgets), plus offline corpus, fuzz, and performance
+evidence, are implemented. OCR for scanned PDFs remains planned.

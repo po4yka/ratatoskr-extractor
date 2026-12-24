@@ -12,7 +12,7 @@
 
 `ratatoskr-extractor` converts external URLs and uploaded documents into deterministic, provenance-preserving `Document IR` records.
 
-The repository replaces the legacy chain of overlapping scraper frameworks with one controlled pipeline:
+The repository runs one controlled pipeline instead of a chain of overlapping scraper frameworks:
 
 ```text
 classify once
@@ -568,8 +568,7 @@ Measured outcomes:
 - BlobStore persistence;
 - browser escalation;
 - event delivery to Knowledge;
-- replay and duplicate-command behavior;
-- legacy/new shadow comparison.
+- replay and duplicate-command behavior.
 
 ## 20. Deployment architecture
 
@@ -592,19 +591,7 @@ browser-worker:
 
 The browser worker can be omitted from profiles that process only static HTML/PDF content.
 
-## 21. Migration and shadow mode
-
-Migration from the legacy scraper chain uses dual processing:
-
-1. Submit the same URL to legacy and Rust pipelines.
-2. Persist comparable metrics and normalized hashes.
-3. Serve legacy results until a source class meets quality criteria.
-4. Cut over static HTML, PDFs, provider APIs, common SPAs, then browser-required hosts.
-5. Preserve rollback by retaining legacy routing until each class is stable.
-
-Comparison focuses on completeness, boilerplate, latency, resource use, and browser rate rather than exact Markdown equality.
-
-## 22. Architectural invariants
+## 21. Architectural invariants
 
 1. Ordinary extraction performs one network fetch and one DOM parse.
 2. Candidate strategies share the parsed source.
@@ -619,7 +606,7 @@ Comparison focuses on completeness, boilerplate, latency, resource use, and brow
 11. Delivery is at-least-once and handlers are idempotent.
 12. Quality decisions are versioned and explainable.
 
-## 23. Evolution
+## 22. Evolution
 
 Initial milestones:
 
@@ -630,7 +617,5 @@ Initial milestones:
 5. BlobStore and event integration.
 6. Browser worker and escalation protocol.
 7. Host strategy cache and conditional fetching.
-8. Shadow comparison against the legacy chain.
-9. Source-class cutovers and removal of redundant scraper frameworks.
 
 Changes to canonical IR, SSRF policy, or browser-session support require ADRs and coordinated contract updates.

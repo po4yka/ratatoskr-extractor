@@ -8,8 +8,8 @@ parse-once HTML candidates, deterministic quality selection, Document IR, Postgr
 inbox/outbox integration, direct PDF extraction, the Hacker News and Reddit provider adapters with
 link-post resolution, the YouTube transcript adapter with gated media archival, PDF captures from the
 Telegram blob store, the isolated browser worker whose escalation runs through one gated policy
-(`render.enabled`, `render.allowed_hosts`, `render.max_escalations_per_day`), the offline golden
-corpus/fuzzing/performance evidence, and independent legacy-shadow cutover recommendations.
+(`render.enabled`, `render.allowed_hosts`, `render.max_escalations_per_day`), and the offline golden
+corpus/fuzzing/performance evidence.
 PDFs without a text layer degrade explicitly; OCR stays out of scope. Delegated platform routes
 remain unimplemented: a GitHub, X, Instagram or Threads URL is classified, then fetched as a generic
 public page.
@@ -27,7 +27,6 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
 cargo test --workspace --locked
 cargo test -p ratatoskr-extractor-corpus --locked
-cargo run --locked -p ratatoskr-extractor-corpus --bin shadow-report -- --check
 cargo test --workspace --locked --doc
 cargo build --workspace --locked --release
 ```
@@ -52,13 +51,6 @@ reviewed:
 ```bash
 cargo run --locked -p ratatoskr-extractor-corpus --bin corpus-bless -- html-semantic
 ```
-
-Its `shadow-report --check` command compares the same committed web-article and YouTube inputs with
-provenance-pinned observations captured from the read-only legacy archive, while recording X posts
-as explicitly unsupported until an Extractor route exists. The committed report names independent
-per-class success rates, directional normalized-token coverage, IR block statistics, criteria, and
-an `approve`, `hold`, or `insufficient-evidence` recommendation. It is measurement only: owner
-approval and a separate change are required before any traffic switch.
 
 `fuzz/` is its own Cargo workspace with its own direct git-rev pins on the contracts crates, kept in
 sync with the root workspace's pins by hand. Before installing the nightly toolchain, the CI `fuzz`
