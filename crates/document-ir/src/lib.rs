@@ -3,6 +3,7 @@
 //! Bounded parse-once HTML conversion into the shared Document IR contract.
 
 mod candidate;
+mod charset;
 mod dom;
 
 use ratatoskr_document_contracts::{
@@ -14,6 +15,8 @@ use ratatoskr_identifiers::{
 use sha2::{Digest as _, Sha256};
 
 use crate::dom::{Element, HtmlDom};
+
+pub use crate::charset::{declared_charset, decode_html};
 
 /// Fixed-point components recorded for one quality decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +115,9 @@ pub struct HtmlDocumentInput<'a> {
     pub source_address: DocumentAddress,
     /// Verified raw source artifact.
     pub source_blob: BlobRef,
+    /// Encoding named by the transport that delivered the bytes: [`declared_charset`] of the
+    /// `Content-Type` header, or `UTF-8` for a DOM that the browser worker serialized.
+    pub transport_charset: Option<&'a str>,
     /// HTML source bytes.
     pub bytes: &'a [u8],
 }
@@ -152,7 +158,7 @@ pub fn from_html(
     if input.bytes.len() > limits.max_input_bytes {
         return Err(DocumentIrError::ResourceLimit);
     }
-    let source = String::from_utf8_lossy(input.bytes);
+    let source = decode_html(input.bytes, input.transport_charset);
     let dom = HtmlDom::parse(&source);
     if dom.node_count() > limits.max_dom_nodes {
         return Err(DocumentIrError::ResourceLimit);

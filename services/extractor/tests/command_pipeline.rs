@@ -68,6 +68,7 @@ async fn completed_html_persists_all_candidate_decisions_atomically()
             owner: run.owner,
             source_address: DocumentAddress::parse(&run.url)?,
             source_blob: raw.clone(),
+            transport_charset: None,
             bytes: &html,
         },
         ParseLimits {
@@ -81,6 +82,7 @@ async fn completed_html_persists_all_candidate_decisions_atomically()
         final_url: &run.url,
         http_status: 200,
         media_type: "text/html",
+        declared_charset: None,
         wire_bytes: u64::try_from(html.len())?,
         decoded_bytes: u64::try_from(html.len())?,
         attempts: 1,
@@ -188,6 +190,7 @@ async fn quality_rejection_persists_evidence_without_document_event()
             owner: run.owner,
             source_address: DocumentAddress::parse(&run.url)?,
             source_blob: raw.clone(),
+            transport_charset: None,
             bytes: &html,
         },
         ParseLimits {
@@ -202,6 +205,7 @@ async fn quality_rejection_persists_evidence_without_document_event()
         final_url: &run.url,
         http_status: 200,
         media_type: "text/html",
+        declared_charset: None,
         wire_bytes: u64::try_from(html.len())?,
         decoded_bytes: u64::try_from(html.len())?,
         attempts: 1,

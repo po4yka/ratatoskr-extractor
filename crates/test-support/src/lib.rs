@@ -262,6 +262,20 @@ impl JitterSequence {
     }
 }
 
+/// Encodes ASCII and the Russian letters from `А` to `я` as windows-1251, the way an old page is
+/// stored; any other character becomes `?`. Written out here so that a test does not check a decoder
+/// with the library behind it.
+#[must_use]
+pub fn windows_1251(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|character| match character {
+            'А'..='я' => u32::from(character) - u32::from('А') + 0xC0,
+            other => u32::from(other),
+        })
+        .map(|code| u8::try_from(code).unwrap_or(b'?'))
+        .collect()
+}
+
 impl TemporaryBlobRoot {
     /// Creates a unique empty blob root below the OS temporary directory.
     ///

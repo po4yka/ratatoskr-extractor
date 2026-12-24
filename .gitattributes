@@ -8,3 +8,6 @@
 # PDF fixtures are binary; git text detection misreads RC4 ciphertext streams as text and
 # would otherwise flag their 0x0D bytes as forbidden CR.
 *.pdf binary
+
+# Not UTF-8 on purpose: its bytes are the test.
+crates/document-ir/tests/fixtures/windows-1251.html binary

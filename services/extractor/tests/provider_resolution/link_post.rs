@@ -1,4 +1,7 @@
 use super::*;
+use extractor_test_support::windows_1251;
+
+const RUSSIAN_SENTENCE: &str = "Статья названа в кодировке заголовка";
 
 #[tokio::test]
 #[allow(
@@ -7,10 +10,10 @@ use super::*;
 )]
 async fn hn_link_post_completes_from_resolved_article() -> Result<(), Box<dyn std::error::Error>> {
     let article_server = ScriptedServer::start(vec![
-        ScriptedResponse::chunks([bytes::Bytes::from(format!(
+        ScriptedResponse::chunks([bytes::Bytes::from(windows_1251(&format!(
             "<!doctype html><html><head><title>Fixture article</title></head>\
              <body><article><h1>Fixture article</h1>\
-             <p>{ARTICLE_MARKER}</p>\
+             <p>{ARTICLE_MARKER}</p><p>{RUSSIAN_SENTENCE}</p>\
              <p>The resolved link post points at this canonical external article, so its body \
              carries steady paragraph volume for the shared evaluator while every byte remains \
              deterministic across repeated runs and no live network takes part in the check.</p>\
@@ -18,10 +21,10 @@ async fn hn_link_post_completes_from_resolved_article() -> Result<(), Box<dyn st
              recorded acceptance thresholds, mirroring how the discussion fixtures in this file \
              are padded without touching any recorded assertion about the stored document.</p>\
              </article></body></html>"
-        ))])
+        )))])
         .with_header(
             http::header::CONTENT_TYPE,
-            http::HeaderValue::from_static("text/html"),
+            http::HeaderValue::from_static("text/html; charset=windows-1251"),
         ),
     ])
     .await?;
@@ -126,6 +129,10 @@ async fn hn_link_post_completes_from_resolved_article() -> Result<(), Box<dyn st
     assert!(
         document_text.contains(ARTICLE_MARKER),
         "the document must carry the external article body"
+    );
+    assert!(
+        document_text.contains(RUSSIAN_SENTENCE),
+        "the article is read in the encoding of its header"
     );
     assert!(
         !document_text.contains(DISCUSSION_MARKER_A)

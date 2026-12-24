@@ -10,7 +10,7 @@ use extractor_eventing::{
 use extractor_safe_fetch::{FetchRequest, SafeFetcher};
 use ratatoskr_document_contracts::DocumentAddress;
 
-use crate::pipeline::{ProcessError, completed_fetch, fetch_retryable};
+use crate::pipeline::{ProcessError, completed_fetch, fetch_retryable, transport_charset};
 
 /// Resolves one link-post run through its canonical external article URL.
 ///
@@ -73,7 +73,6 @@ pub(crate) async fn resolve_external_article(
             failure_class: Some("unsupported_media"),
             resolved_url: Some(fetched.final_url.as_str()),
         });
-        eprintln!("RESOLVE-DIAG: unsupported media");
         fail_run(pool, run.run_id, "unsupported_media", false, &steps).await?;
         metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "failed").increment(1);
         return Ok(());
@@ -107,12 +106,14 @@ pub(crate) async fn resolve_external_article(
     };
     let owner = run.owner;
     let parse_started = std::time::Instant::now();
+    let charset = transport_charset(&fetched);
     let parsed = tokio::task::spawn_blocking(move || {
         from_html(
             HtmlDocumentInput {
                 owner,
                 source_address: address,
                 source_blob: raw,
+                transport_charset: charset,
                 bytes: &bytes,
             },
             limits,
@@ -242,12 +243,14 @@ pub(crate) async fn fallback_to_generic_html(
     };
     let owner = run.owner;
     let parse_started = std::time::Instant::now();
+    let charset = transport_charset(&fetched);
     let parsed = tokio::task::spawn_blocking(move || {
         from_html(
             HtmlDocumentInput {
                 owner,
                 source_address: address,
                 source_blob: raw,
+                transport_charset: charset,
                 bytes: &bytes,
             },
             limits,

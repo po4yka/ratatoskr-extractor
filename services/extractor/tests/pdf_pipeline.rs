@@ -620,6 +620,7 @@ fn pdf_fetch<'a>(
         final_url,
         http_status: 200,
         media_type: "application/pdf",
+        declared_charset: None,
         wire_bytes: raw.length_bytes,
         decoded_bytes: raw.length_bytes,
         attempts: 1,

@@ -22,6 +22,7 @@ fuzz_target!(|data: &[u8]| {
             owner,
             source_address,
             source_blob,
+            transport_charset: None,
             bytes: data,
         },
         ParseLimits {

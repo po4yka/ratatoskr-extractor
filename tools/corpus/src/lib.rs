@@ -21,14 +21,17 @@ pub mod shadow;
 
 const HTML_SEMANTIC: &[u8] =
     include_bytes!("../../../crates/document-ir/tests/fixtures/semantic.html");
+const HTML_WINDOWS_1251: &[u8] =
+    include_bytes!("../../../crates/document-ir/tests/fixtures/windows-1251.html");
 const PDF_TEXT: &[u8] = include_bytes!("../../../crates/pdf/tests/fixtures/text-two-pages.pdf");
 const HACKER_NEWS: &[u8] = include_bytes!("../../../crates/providers/tests/fixtures/hn-story.json");
 const REDDIT: &[u8] = include_bytes!("../../../crates/providers/tests/fixtures/reddit-post.json");
 const TRANSCRIPT: &[u8] = include_bytes!("../fixtures/transcripts/english.json");
 
 /// Names of every committed source-to-Document-IR corpus case.
-pub const CASE_NAMES: [&str; 5] = [
+pub const CASE_NAMES: [&str; 6] = [
     "html-semantic",
+    "html-windows-1251",
     "pdf-direct",
     "hacker-news",
     "reddit",
@@ -208,7 +211,8 @@ fn pretty_document(case: &str, document: &Document) -> Result<String, CorpusErro
 
 fn document_for_case(case: &str) -> Result<Document, CorpusError> {
     match case {
-        "html-semantic" => html_document(),
+        "html-semantic" => html_document(case, HTML_SEMANTIC),
+        "html-windows-1251" => html_document(case, HTML_WINDOWS_1251),
         "pdf-direct" => pdf_document(),
         "hacker-news" => provider_document(SourceRoute::HackerNews, HACKER_NEWS, case),
         "reddit" => provider_document(SourceRoute::Reddit, REDDIT, case),
@@ -217,13 +221,14 @@ fn document_for_case(case: &str) -> Result<Document, CorpusError> {
     }
 }
 
-fn html_document() -> Result<Document, CorpusError> {
+fn html_document(case: &str, bytes: &[u8]) -> Result<Document, CorpusError> {
     from_html(
         HtmlDocumentInput {
             owner: corpus_owner()?,
-            source_address: address("https://corpus.example/html-semantic")?,
-            source_blob: blob(HTML_SEMANTIC.len(), "text/html")?,
-            bytes: HTML_SEMANTIC,
+            source_address: address(&format!("https://corpus.example/{case}"))?,
+            source_blob: blob(bytes.len(), "text/html")?,
+            transport_charset: None,
+            bytes,
         },
         ParseLimits {
             max_input_bytes: 65_536,
@@ -231,7 +236,7 @@ fn html_document() -> Result<Document, CorpusError> {
         },
     )
     .map(|extraction| extraction.document)
-    .map_err(|error| extraction_error("html-semantic", error))
+    .map_err(|error| extraction_error(case, error))
 }
 
 fn pdf_document() -> Result<Document, CorpusError> {

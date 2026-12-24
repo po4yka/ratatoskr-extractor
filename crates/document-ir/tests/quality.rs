@@ -20,6 +20,7 @@ fn evaluation_is_repeatable_with_stable_ties() -> Result<(), Box<dyn std::error:
                 owner: UserId::parse("018f0000-0000-7000-8000-000000000100")?,
                 source_address: DocumentAddress::parse("https://example.com/tie")?,
                 source_blob: blob_ref()?,
+                transport_charset: None,
                 bytes: html.as_bytes(),
             },
             ParseLimits {
@@ -76,6 +77,7 @@ fn login_shell_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
             owner: UserId::parse("018f0000-0000-7000-8000-000000000100")?,
             source_address: DocumentAddress::parse("https://example.com/login")?,
             source_blob: blob_ref()?,
+            transport_charset: None,
             bytes: b"<html><head><title>Sign in</title></head><body><main><h1>Sign in</h1><p>Accept cookies to continue.</p></main></body></html>",
         },
         ParseLimits {
