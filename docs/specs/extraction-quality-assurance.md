@@ -22,10 +22,3 @@ Tests: `tools/corpus/tests/golden.rs`, `tools/corpus/tests/bless.rs`.
 - A failure names the metric, the observed value and the allowed value.
 
 Tests: `tools/corpus/tests/performance.rs`.
-
-## Legacy shadow evidence
-
-- The samples, the recorded legacy observations, the criteria and the report of `legacy-shadow-comparison.md` are committed beside the corpus.
-- CI regenerates the report and fails when it differs from the committed one. The check does not overwrite the report; `shadow-report --output <path>` writes one for review.
-
-Tests: `tools/corpus/tests/shadow.rs`.

@@ -10,7 +10,7 @@
 - `ENGINEERING_RULES.md` — detailed rules per subsystem that `AGENTS.md` points to.
 - `specs/` — the behaviour that is true today, one file per capability.
 - `plans/` — work that is planned and not finished; it exists only while a plan does.
-- `IMPLEMENTATION_PLAN.md` — staged vertical slices and cutover criteria.
+- `IMPLEMENTATION_PLAN.md` — staged vertical slices.
 - `adr/README.md` — decision process.
 
 Root: `README.md`, `AGENTS.md`, `DEVELOPMENT.md`, `SECURITY.md`.
