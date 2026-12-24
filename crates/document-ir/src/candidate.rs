@@ -1,7 +1,8 @@
 use ratatoskr_document_contracts::DocumentBlock;
 
+use crate::convert::{Converted, blocks};
 use crate::dom::{Edge, Element, HtmlDom};
-use crate::{block, block_text_len, normalized_text};
+use crate::{block_text_len, normalized_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Strategy {
@@ -23,9 +24,30 @@ impl Strategy {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Candidate {
     pub(crate) strategy: Strategy,
-    pub(crate) blocks: Vec<DocumentBlock>,
+    pub(crate) blocks: Vec<Converted>,
     pub(crate) link_characters: usize,
     pub(crate) boilerplate_characters: usize,
+}
+
+impl Candidate {
+    /// The blocks that count for quality: all except loose text.
+    pub(crate) fn evidence(&self) -> impl Iterator<Item = &DocumentBlock> {
+        evidence(&self.blocks)
+    }
+
+    pub(crate) fn document_blocks(&self) -> Vec<DocumentBlock> {
+        self.blocks
+            .iter()
+            .map(|converted| converted.block.clone())
+            .collect()
+    }
+}
+
+fn evidence(blocks: &[Converted]) -> impl Iterator<Item = &DocumentBlock> {
+    blocks
+        .iter()
+        .filter(|converted| !converted.loose)
+        .map(|converted| &converted.block)
 }
 
 pub(crate) fn extract(dom: &HtmlDom) -> [Candidate; 3] {
@@ -88,7 +110,7 @@ fn semantic(dom: &HtmlDom) -> Candidate {
     let root = ["article", "main"].into_iter().find_map(|name| {
         dom.elements()
             .filter(|element| element.name() == name)
-            .find(|element| !blocks(*element).is_empty())
+            .find(|element| evidence(&blocks(*element)).next().is_some())
     });
     root.map_or_else(
         || empty(Strategy::Semantic),
@@ -116,21 +138,17 @@ fn best_container(
         .map(|element| {
             let candidate = candidate(strategy, element);
             let text = candidate
-                .blocks
-                .iter()
+                .evidence()
                 .map(block_text_len)
                 .sum::<usize>()
                 .saturating_sub(candidate.link_characters)
                 .saturating_sub(candidate.boilerplate_characters);
-            let elements = element.elements().count();
+            // `quality_v1` counts the container itself twice.
+            let elements = element.elements().count() + 1;
             (score(text, elements), candidate)
         })
         .max_by_key(|(score, _candidate)| *score)
         .map_or_else(|| empty(strategy), |(_score, candidate)| candidate)
-}
-
-fn blocks(root: Element<'_>) -> Vec<DocumentBlock> {
-    root.elements().filter_map(block).collect()
 }
 
 fn candidate(strategy: Strategy, root: Element<'_>) -> Candidate {
@@ -147,7 +165,8 @@ fn candidate(strategy: Strategy, root: Element<'_>) -> Candidate {
             .elements()
             .filter(|element| is_chrome(element.name()))
             .flat_map(blocks)
-            .map(|block| block_text_len(&block))
+            .filter(|converted| !converted.loose)
+            .map(|converted| block_text_len(&converted.block))
             .sum(),
     }
 }

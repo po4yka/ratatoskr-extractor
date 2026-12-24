@@ -33,7 +33,7 @@ fn calibration_cases_keep_expected_winners_and_score_ranges()
             name: "malformed",
             html: include_bytes!("fixtures/malformed.html"),
             expected_strategy: Some("readability"),
-            score_range: 780..=820,
+            score_range: 830..=870,
         },
         Case {
             name: "login",

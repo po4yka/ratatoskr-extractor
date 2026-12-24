@@ -78,9 +78,38 @@ impl<'a> Element<'a> {
         })
     }
 
-    pub(super) fn elements(self) -> impl Iterator<Item = Self> {
-        std::iter::once(self).chain(self.node.descendants().filter_map(Self::wrap))
+    /// The element itself, then its parents up to the root.
+    pub(super) fn ancestors(self) -> impl Iterator<Item = Self> {
+        std::iter::once(self).chain(self.node.ancestors().filter_map(Self::wrap))
     }
+
+    /// Child elements and text. The content of a template counts as its children.
+    pub(super) fn children(self) -> impl Iterator<Item = Child<'a>> {
+        let content = self
+            .node
+            .first_child()
+            .filter(|node| matches!(node.value().kind, NodeKind::Fragment))
+            .unwrap_or(self.node);
+        content
+            .children()
+            .filter_map(|node| match &node.value().kind {
+                NodeKind::Element { .. } => Some(Child::Element(Self { node })),
+                NodeKind::Text(text) => Some(Child::Text(text.as_ref())),
+                _ => None,
+            })
+    }
+
+    /// The element itself, then every element inside it, in document order.
+    pub(super) fn elements(self) -> impl Iterator<Item = Self> {
+        self.node.descendants().filter_map(Self::wrap)
+    }
+}
+
+/// One child that can hold text.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Child<'a> {
+    Element(Element<'a>),
+    Text(&'a str),
 }
 
 #[derive(Debug)]
