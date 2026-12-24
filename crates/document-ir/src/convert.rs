@@ -54,6 +54,7 @@ enum Leave {
     Inline,
     Boundary,
     Limited,
+    Heading,
     Paragraph,
     Article,
     List,
@@ -206,6 +207,14 @@ struct OpenList {
     item: ItemState,
 }
 
+/// A heading element that is open and has no text yet.
+#[derive(Debug, Clone, Copy)]
+struct OpenHeading {
+    level: u8,
+    /// `Converter::limited` where the heading started. Deeper text is not its text.
+    limited: usize,
+}
+
 #[derive(Debug, Default)]
 struct Converter {
     output: Vec<Converted>,
@@ -215,6 +224,7 @@ struct Converter {
     line_breaks: u8,
     limited: usize,
     articles: usize,
+    open_heading: Option<OpenHeading>,
     /// Open paragraph elements that hold a table.
     paragraphs: usize,
     /// Open quotes, one inside the other, and the lines of the outermost one.
@@ -251,15 +261,20 @@ impl Converter {
         }
         match Role::of(element) {
             Role::Heading(level) => {
-                if let Some(text) = normalized_text(element) {
-                    self.heading(level, text);
-                }
-                if self.limited == 0 && self.quotes > 0 {
+                if !element.elements().skip(1).any(is_content) {
+                    if let Some(text) = normalized_text(element) {
+                        self.heading(level, text);
+                    }
                     return None;
                 }
-                // The parser leaves paragraphs inside a heading that the source did not close.
-                self.limited += 1;
-                Some(Leave::Limited)
+                // The parser leaves what follows an unclosed heading inside it, so the heading is
+                // only the first text.
+                self.flush();
+                self.open_heading = Some(OpenHeading {
+                    level,
+                    limited: self.limited,
+                });
+                Some(Leave::Heading)
             }
             Role::Paragraph if self.limited == 0 && holds_table(element) => {
                 self.flush();
@@ -323,6 +338,10 @@ impl Converter {
             Leave::Inline => {}
             Leave::Boundary => self.flush(),
             Leave::Limited => self.limited = self.limited.saturating_sub(1),
+            Leave::Heading => {
+                self.flush();
+                self.open_heading = None;
+            }
             Leave::Paragraph => {
                 self.flush();
                 self.paragraphs = self.paragraphs.saturating_sub(1);
@@ -361,7 +380,7 @@ impl Converter {
     }
 
     fn push_text(&mut self, text: &str) {
-        if self.limited > 0 {
+        if self.limited > self.open_heading.map_or(0, |heading| heading.limited) {
             return;
         }
         if !text.trim().is_empty() {
@@ -389,7 +408,12 @@ impl Converter {
     fn flush(&mut self) {
         self.line_breaks = 0;
         let text = collapse(&std::mem::take(&mut self.text));
-        if !text.is_empty() {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(heading) = self.open_heading.take() {
+            self.heading(heading.level, text);
+        } else {
             self.place(text, self.paragraphs == 0);
         }
     }
@@ -434,20 +458,16 @@ impl Converter {
     }
 
     fn paragraph(&mut self, element: Element<'_>) {
-        if self.limited > 0 {
-            if let Some(text) = normalized_text(element) {
-                self.emit(paragraph_block(text), false);
-            }
-            return;
-        }
         self.flush();
-        if self.quotes > 0 || !self.lists.is_empty() {
-            let text = collapse(&inline_text(element));
-            if !text.is_empty() {
-                self.place(text, false);
-            }
-        } else if let Some(text) = normalized_text(element) {
+        let Some(text) = normalized_text(element) else {
+            return;
+        };
+        if let Some(heading) = self.open_heading.take() {
+            self.heading(heading.level, text);
+        } else if self.limited > 0 {
             self.emit(paragraph_block(text), false);
+        } else {
+            self.place(text, false);
         }
     }
 
@@ -517,6 +537,7 @@ impl Converter {
 
     /// Ends the open quote and the open list block, so that another block can stand here.
     fn cut(&mut self) {
+        self.open_heading = None;
         self.emit_quote();
         self.cut_list();
     }
@@ -559,6 +580,19 @@ impl Converter {
     fn emit(&mut self, block: DocumentBlock, loose: bool) {
         self.output.push(Converted { block, loose });
     }
+}
+
+/// Elements that end a heading. A `div` does not, because pages break a long heading with it.
+fn is_content(element: Element<'_>) -> bool {
+    matches!(
+        Role::of(element),
+        Role::Heading(_)
+            | Role::Paragraph
+            | Role::Code
+            | Role::Quote
+            | Role::Table
+            | Role::List { .. }
+    )
 }
 
 /// Without a doctype, the parser does not close a paragraph before a table.

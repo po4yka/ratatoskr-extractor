@@ -80,6 +80,10 @@ fn paragraph(text: &str) -> Value {
     json!({"kind": "paragraph", "text": text})
 }
 
+fn heading(level: u8, text: &str) -> Value {
+    json!({"kind": "heading", "level": level, "text": text})
+}
+
 fn quote(text: &str) -> Value {
     json!({"kind": "quote", "text": text})
 }
@@ -481,6 +485,71 @@ fn every_word_of_an_article_is_in_its_blocks_exactly_once() {
         .collect::<Vec<_>>();
     found.sort_unstable();
     assert_eq!(found, words);
+}
+
+#[test]
+fn an_inline_element_does_not_split_a_word_or_a_sentence() {
+    assert_eq!(
+        article(
+            "<h2>Ri<em>ver</em>s, <b>all</b></h2><p>A <b>wor</b>ld<i>.</i> One<br>two\u{a0}<a href=/x>li<wbr>nk</a>.</p>"
+        ),
+        [
+            heading(2, "Rivers, all"),
+            paragraph("A world. One two link.")
+        ]
+    );
+}
+
+#[test]
+fn a_script_or_a_control_inside_a_paragraph_is_not_its_text() {
+    assert_eq!(
+        article("<p>Before<script>track()</script> <button>Copy</button>after</p>"),
+        [paragraph("Before after")]
+    );
+}
+
+#[test]
+fn a_heading_that_the_source_does_not_close_ends_where_other_content_starts() {
+    let tail = "<p>One<p>Two<ul><li>x</li></ul><pre>a  b</pre>end";
+    let rest = [
+        paragraph("One"),
+        paragraph("Two"),
+        list(false, &[(0, "x")]),
+        code("a  b"),
+        paragraph("end"),
+    ];
+    let mut expected = vec![heading(2, "A story")];
+    expected.extend(rest.clone());
+    assert_eq!(article(&format!("<h2>A <i>story</i>{tail}")), expected);
+
+    // Without text of its own, the heading is the first text inside it.
+    assert_eq!(
+        article("<h2><p>Title</p></h2><h3><div>The</div><div>end</div></h3>"),
+        [heading(2, "Title"), heading(3, "The end")]
+    );
+    assert_eq!(
+        article(&format!("<h2>{tail}")),
+        [&[heading(2, "One")], &rest[1..]].concat()
+    );
+    assert_eq!(
+        article("<h2><script>track()</script><p>Title</p></h2>"),
+        [heading(2, "Title")]
+    );
+    assert_eq!(
+        article("<h2><pre>a</pre>tail</h2>"),
+        [code("a"), paragraph("tail")]
+    );
+    assert_eq!(
+        article("<ul><li>a<h2>b<p>c</p></h2>d</li></ul><nav><h2>n<p>m</p></h2></nav>"),
+        [
+            list(false, &[(0, "a")]),
+            heading(2, "b"),
+            paragraph("c"),
+            paragraph("d"),
+            heading(2, "n"),
+            paragraph("m")
+        ]
+    );
 }
 
 #[test]

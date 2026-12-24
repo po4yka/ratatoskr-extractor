@@ -536,12 +536,8 @@ pub fn plain_text_fragment(html: &str) -> Option<String> {
 }
 
 fn normalized_text(element: Element<'_>) -> Option<String> {
-    let text = element
-        .text()
-        .flat_map(str::split_whitespace)
-        .collect::<Vec<_>>()
-        .join(" ");
-    if text.is_empty() { None } else { Some(text) }
+    let text = convert::collapse(&convert::inline_text(element));
+    (!text.is_empty()).then_some(text)
 }
 
 fn hex(bytes: &[u8]) -> String {

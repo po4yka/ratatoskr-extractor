@@ -11,8 +11,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-ratatoskr-document-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "facc918867620b768df6a6210462e10b477e3dab" }
-ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "facc918867620b768df6a6210462e10b477e3dab" }
+ratatoskr-document-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a8f733d4b7b1b8fae583416450204c8672097d79" }
+ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a8f733d4b7b1b8fae583416450204c8672097d79" }
 ratatoskr-extractor-document-ir = { path = "../crates/document-ir" }
 ratatoskr-extractor-pdf = { path = "../crates/pdf" }
 ratatoskr-extractor-url-routing = { path = "../crates/url-routing" }

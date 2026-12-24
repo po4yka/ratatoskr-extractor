@@ -372,8 +372,8 @@ const fn parser_version(route: SourceRoute) -> &'static str {
     match route {
         SourceRoute::Pdf => "pdf-v1",
         SourceRoute::YouTube => "youtube-v1",
-        SourceRoute::HackerNews | SourceRoute::Reddit => "providers-v1",
-        _ => "html-v1",
+        SourceRoute::HackerNews | SourceRoute::Reddit => "providers-v2",
+        _ => "html-v2",
     }
 }
 

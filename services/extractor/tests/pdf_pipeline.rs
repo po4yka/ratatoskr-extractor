@@ -199,10 +199,10 @@ async fn pdf_classified_run_records_pdf_parser_version() -> Result<(), Box<dyn s
     assert_eq!(
         versions,
         vec![
-            ("generic_web".to_owned(), "html-v1".to_owned()),
-            ("hacker_news".to_owned(), "providers-v1".to_owned()),
+            ("generic_web".to_owned(), "html-v2".to_owned()),
+            ("hacker_news".to_owned(), "providers-v2".to_owned()),
             ("pdf".to_owned(), "pdf-v1".to_owned()),
-            ("reddit".to_owned(), "providers-v1".to_owned()),
+            ("reddit".to_owned(), "providers-v2".to_owned()),
         ]
     );
     database.cleanup().await?;

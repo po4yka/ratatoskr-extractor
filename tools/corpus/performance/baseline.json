@@ -2,10 +2,10 @@
   "report": {
     "case_count": 7,
     "iterations": 100,
-    "throughput_documents_per_second": 733.8187919238932,
-    "p50_microseconds": 397,
-    "p95_microseconds": 5451,
-    "max_rss_kib": 12932
+    "throughput_documents_per_second": 829.7662561140097,
+    "p50_microseconds": 362,
+    "p95_microseconds": 5205,
+    "max_rss_kib": 12964
   },
   "min_throughput_documents_per_second": 100.0,
   "max_p95_microseconds": 20000,
