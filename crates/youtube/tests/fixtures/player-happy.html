@@ -4,29 +4,41 @@
 <body>
 <script>
 var ytInitialPlayerResponse = {
-  "videoDetails": {
-    "title": "Test Video Title",
-    "author": "Example Channel",
-    "lengthSeconds": "2123",
-    "channelId": "UCexample-channel-id"
-  },
+  "responseContext": {"mainAppWebResponseContext": {"loggedOut": true}},
+  "playabilityStatus": {"status": "OK", "playableInEmbed": true},
   "captions": {
-    "playerCaptionTracks": [
-      {
-        "baseUrl": "https://www.youtube.com/api/timedtext?x=1",
-        "languageCode": "en",
-        "name": {"simpleText": "English"}
-      },
-      {
-        "baseUrl": "https://www.youtube.com/api/timedtext?x=2",
-        "languageCode": "ru",
-        "kind": "asr",
-        "name": {"simpleText": "Russian (auto)"}
-      }
-    ],
-    "audioTracks": []
+    "playerCaptionsTracklistRenderer": {
+      "captionTracks": [
+        {
+          "baseUrl": "https://www.youtube.com/api/timedtext?v=AAAAAAAAAAA\u0026lang=en",
+          "name": {"simpleText": "English"},
+          "vssId": ".en",
+          "languageCode": "en",
+          "isTranslatable": true
+        },
+        {
+          "baseUrl": "https://www.youtube.com/api/timedtext?v=AAAAAAAAAAA\u0026kind=asr\u0026lang=ru",
+          "name": {"simpleText": "Russian (auto-generated)"},
+          "vssId": "a.ru",
+          "languageCode": "ru",
+          "kind": "asr",
+          "isTranslatable": true
+        }
+      ],
+      "audioTracks": [{"captionTrackIndices": [0, 1]}],
+      "translationLanguages": [
+        {"languageCode": "de", "languageName": {"simpleText": "German"}}
+      ],
+      "defaultAudioTrackIndex": 0
+    }
   },
-  "playabilityStatus": {"status": "OK", "unknownWrapper": {"deep": [1, 2, 3]}}
+  "videoDetails": {
+    "videoId": "AAAAAAAAAAA",
+    "title": "Test Video Title",
+    "lengthSeconds": "2123",
+    "channelId": "UCexample-channel-id",
+    "author": "Example Channel"
+  }
 };
 </script>
 </body>
