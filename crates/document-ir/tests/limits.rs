@@ -1,5 +1,7 @@
 //! Parser resource boundaries.
 
+use std::time::{Duration, Instant};
+
 use extractor_document_ir::{
     DocumentIrError, HtmlDocumentInput, HtmlExtraction, ParseLimits, from_html,
 };
@@ -88,6 +90,33 @@ fn article(markup: &str) -> String {
         "<title>Raven</title><article><h1>Raven</h1><p>{}</p>{markup}",
         prose.repeat(20)
     )
+}
+
+/// The shortest of three parses, because another process can only make one longer.
+fn parse_time(page: &str) -> Result<Duration, Box<dyn std::error::Error>> {
+    let limits = ParseLimits {
+        max_input_bytes: 50 * 1_024 * 1_024,
+        max_dom_nodes: 250_000,
+    };
+    let mut shortest = Duration::MAX;
+    for _ in 0..3 {
+        let start = Instant::now();
+        parse(page.as_bytes(), Some("utf-8"), limits)?.map_err(|error| error.to_string())?;
+        shortest = shortest.min(start.elapsed());
+    }
+    Ok(shortest)
+}
+
+#[test]
+fn a_long_piece_without_a_tag_takes_linear_time() -> Result<(), Box<dyn std::error::Error>> {
+    let page = |mebibytes: usize| {
+        let script = "a".repeat(mebibytes * 1_024 * 1_024);
+        article(&format!("<script>{script}</script>"))
+    };
+    let (short, long) = (parse_time(&page(2))?, parse_time(&page(8))?);
+    // Four times the text: linear time is 4 times longer, quadratic time 16 times.
+    assert!(long < short * 9, "2 MiB took {short:?}, 8 MiB {long:?}");
+    Ok(())
 }
 
 const SMALL: ParseLimits = ParseLimits {

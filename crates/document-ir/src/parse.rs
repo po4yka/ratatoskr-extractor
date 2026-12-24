@@ -41,14 +41,15 @@ pub(crate) fn parse(source: &str, max_nodes: usize) -> Option<HtmlDom> {
     };
     let mut rest = source;
     while !rest.is_empty() {
-        // Each piece has one `<` at most, and at its start.
-        let next = rest
-            .char_indices()
+        // Each piece has one `<` at most, and at its start. The search stays inside the chunk, or a
+        // long script would be searched again for every chunk of it.
+        let (chunk, _) = rest.split_at(rest.floor_char_boundary(CHUNK_BYTES));
+        let end = chunk
+            .bytes()
             .skip(1)
-            .find(|(_, character)| *character == '<')
-            .map_or(rest.len(), |(at, _)| at)
-            .min(rest.floor_char_boundary(CHUNK_BYTES));
-        let (piece, tail) = rest.split_at(next);
+            .position(|byte| byte == b'<')
+            .map_or(chunk.len(), |at| at + 1);
+        let (piece, tail) = rest.split_at(end);
         parser.push(piece)?;
         rest = tail;
     }
