@@ -7,7 +7,7 @@ use extractor_document_ir::{
     from_html,
 };
 use extractor_eventing::{
-    CompletedFetch, RenderBus, RenderOutcome, RenderRequestError, ResolutionStep,
+    CompletedFetch, Completion, RenderBus, RenderOutcome, RenderRequestError, ResolutionStep,
     complete_document, fail_run, record_fetch, reject_quality, store_document_ir,
 };
 
@@ -267,7 +267,7 @@ async fn complete_html(
         }
     };
     let ir_blob = store_document_ir(store, &extraction.document).await?;
-    complete_document(
+    let completion = complete_document(
         pool,
         run,
         &extraction.document,
@@ -277,7 +277,7 @@ async fn complete_html(
         &[],
     )
     .await?;
-    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "succeeded").increment(1);
+    count_completion(completion);
     Ok(())
 }
 
@@ -421,7 +421,7 @@ async fn complete_provider(
     }
     let ir_blob = store_document_ir(store, &extraction.document).await?;
     let fetch = completed_fetch(&fetched);
-    complete_document(
+    let completion = complete_document(
         pool,
         run,
         &extraction.document,
@@ -431,7 +431,7 @@ async fn complete_provider(
         &[],
     )
     .await?;
-    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "succeeded").increment(1);
+    count_completion(completion);
     Ok(())
 }
 
@@ -465,6 +465,16 @@ pub async fn complete_provider_for_test(
         pool, store, providers, retriever, parser, &memory, route, address, run,
     )
     .await
+}
+
+/// Counts how a run with a document ended. A repeated completion is not another run.
+pub(crate) fn count_completion(completion: Completion) {
+    let outcome = match completion {
+        Completion::Applied => "succeeded",
+        Completion::Cancelled => "cancelled",
+        Completion::Duplicate => return,
+    };
+    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => outcome).increment(1);
 }
 
 pub(crate) fn completed_fetch(fetched: &FetchResult) -> CompletedFetch<'_> {
@@ -567,7 +577,7 @@ async fn complete_escalated(
 ) -> Result<(), ProcessError> {
     let ir_blob = store_document_ir(store, &extraction.document).await?;
     let fetch = completed_fetch(fetched);
-    complete_document(
+    let completion = complete_document(
         pool,
         run,
         &extraction.document,
@@ -577,7 +587,7 @@ async fn complete_escalated(
         &[],
     )
     .await?;
-    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "succeeded").increment(1);
+    count_completion(completion);
     Ok(())
 }
 

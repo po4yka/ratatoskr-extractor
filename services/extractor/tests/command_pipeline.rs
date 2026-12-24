@@ -120,7 +120,7 @@ async fn verify_candidate_completion(
         "select
             count(*) filter (where subject = 'evt.content.document.extracted.v1'),
             count(*) filter (where subject = 'evt.platform.operation.reported.v1'
-                              and payload->'payload'->>'status' = 'succeeded'),
+                              and payload->'payload'->>'stage' = 'analysis'),
             count(*) filter (where published_at is null)
            from extractor.outbox_events",
     )

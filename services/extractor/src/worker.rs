@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::memory::MemoryBudget;
+use crate::pipeline::count_completion;
 use crate::{AdmissionController, AdmissionPermit, ProcessError, process_run};
 
 /// Name under which this service leases runs.
@@ -144,8 +145,7 @@ impl Worker {
     async fn end_cancelled(&self, run: &QueuedRun) -> Result<(), ProcessError> {
         if cancel_run(&self.pool, run.run_id).await? == Completion::Applied {
             tracing::info!(run_id = %run.run_id, "run cancelled");
-            metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "cancelled")
-                .increment(1);
+            count_completion(Completion::Cancelled);
         }
         Ok(())
     }

@@ -36,7 +36,8 @@ Tests: `services/extractor/tests/parallel_runs.rs`.
 - A run that has not started ends at once. A capture command that arrives after the cancel of its operation gives a run that is already `cancelled`, and no `queued` report.
 - A run in progress is stopped by its worker, which looks for a cancel before it starts the run and then every second. The run becomes `cancelled` after its work has stopped, and its slot takes the next run.
 - The state and the operation report `cancelled` commit in one transaction. The report has no result and no error. No document fact is published.
-- A result that was committed first stands: a later cancel changes nothing and reports nothing. Media archival starts after the result, so a cancel does not stop it.
+- A cancel that is recorded before the result commits withholds the result.
+- A result that was committed first stands: a later cancel changes nothing and reports nothing. The analysis that may still run is stopped by its own service. Media archival starts after the result, so a cancel does not stop it.
 - Two things outlive the stop, and nobody reads their result. A parser thread cannot be interrupted, and it holds its part of the memory budget until it ends. A page that the browser already renders is rendered to the end, and no other render of this process starts before that.
 - Bytes that the run had stored stay in the blob store. The staging file of an unfinished write is removed.
 
@@ -49,6 +50,9 @@ Tests: `crates/eventing/tests/cancel.rs`, `crates/eventing/tests/authorized_bus.
 - Each successful network request that led to a result has its own fetch row. A failed request leaves only the failure class.
 - Facts live only in the `extractor` schema. Rows hold blob references, never bodies.
 - The outbox gets `evt.content.document.extracted.v1` and `evt.platform.operation.reported.v1`. The report's result kind is `content.document`.
+- A capture of `ratatoskr-platform` lasts until its analysis ends. The fact carries `operation_id`, and the report is `running` with the stage `analysis`. The consumer of the fact reports the end. The run itself is `succeeded`.
+- A capture of `ratatoskr-x` ends here: the fact has no `operation_id`, and the report is `succeeded`.
+- When the fact is not published because it is too large, no consumer can end the operation, so the report is `partially_succeeded` for every producer.
 
 Tests: `crates/eventing/tests/completion.rs`, `crates/persistence/tests/records.rs`.
 

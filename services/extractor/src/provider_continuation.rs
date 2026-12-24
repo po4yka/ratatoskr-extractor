@@ -11,7 +11,9 @@ use extractor_safe_fetch::{FetchRequest, SafeFetcher};
 use ratatoskr_document_contracts::DocumentAddress;
 
 use crate::memory::RunMemory;
-use crate::pipeline::{ProcessError, completed_fetch, fetch_retryable, transport_charset};
+use crate::pipeline::{
+    ProcessError, completed_fetch, count_completion, fetch_retryable, transport_charset,
+};
 
 /// Resolves one link-post run through its canonical external article URL.
 ///
@@ -151,7 +153,7 @@ pub(crate) async fn resolve_external_article(
         resolved_url: Some(fetched.final_url.as_str()),
     });
     let ir_blob = store_document_ir(store, &article.document).await?;
-    complete_document(
+    let completion = complete_document(
         pool,
         run,
         &article.document,
@@ -161,7 +163,7 @@ pub(crate) async fn resolve_external_article(
         &steps,
     )
     .await?;
-    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "succeeded").increment(1);
+    count_completion(completion);
     Ok(())
 }
 
@@ -312,7 +314,7 @@ pub(crate) async fn fallback_to_generic_html(
         resolved_url: None,
     });
     let ir_blob = store_document_ir(store, &extraction.document).await?;
-    complete_document(
+    let completion = complete_document(
         pool,
         run,
         &extraction.document,
@@ -322,7 +324,7 @@ pub(crate) async fn fallback_to_generic_html(
         &steps,
     )
     .await?;
-    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "succeeded").increment(1);
+    count_completion(completion);
     Ok(())
 }
 

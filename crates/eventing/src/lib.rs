@@ -61,6 +61,8 @@ pub enum Completion {
     Applied,
     /// The run was already terminal.
     Duplicate,
+    /// The owner had asked for a cancel first, so the run ended as cancelled without a result.
+    Cancelled,
 }
 
 /// Successful safe-fetch facts committed with a Document IR result.

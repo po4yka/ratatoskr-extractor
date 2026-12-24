@@ -5,7 +5,7 @@ use extractor_blob_store::BlobStore;
 use extractor_core::{ParserConfig, YoutubeConfig};
 use extractor_document_ir::{CandidateDecision, decode_html, evaluate_plain_text};
 use extractor_eventing::{
-    complete_document, fail_run, record_fetch, reject_quality, store_document_ir,
+    Completion, complete_document, fail_run, record_fetch, reject_quality, store_document_ir,
 };
 use extractor_safe_fetch::{FetchRequest, SafeFetcher};
 use extractor_youtube::{
@@ -15,7 +15,9 @@ use extractor_youtube::{
 use ratatoskr_document_contracts::DocumentAddress;
 
 use crate::memory::{MemoryBudget, RunMemory};
-use crate::pipeline::{ProcessError, completed_fetch, fetch_retryable, transport_charset};
+use crate::pipeline::{
+    ProcessError, completed_fetch, count_completion, fetch_retryable, transport_charset,
+};
 use crate::provider_continuation::fallback_to_generic_html;
 use crate::youtube_media::{ArchivalOutcome, MediaArchiver, YtDlpDownloader};
 
@@ -305,7 +307,7 @@ async fn complete_youtube_flow(
     };
 
     let ir_blob = store_document_ir(store, &extraction.document).await?;
-    complete_document(
+    let completion = complete_document(
         pool,
         run,
         &extraction.document,
@@ -315,7 +317,10 @@ async fn complete_youtube_flow(
         &[],
     )
     .await?;
-    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "succeeded").increment(1);
+    count_completion(completion);
+    if completion == Completion::Cancelled {
+        return Ok(());
+    }
 
     // Archival never influences the terminal outcome; its result lands in the timing sidecar
     // diagnostics written after the run has gone terminal-succeeded.

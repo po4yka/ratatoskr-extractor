@@ -14,7 +14,7 @@ use ratatoskr_identifiers::BlobRef;
 
 use crate::ProcessError;
 use crate::memory::RunMemory;
-use crate::pipeline::completed_fetch;
+use crate::pipeline::{completed_fetch, count_completion};
 
 /// Completes one run whose verified bytes are a PDF document.
 pub(crate) async fn complete_pdf(
@@ -227,7 +227,7 @@ async fn finish_pdf(
         }
     };
     let ir_blob = store_document_ir(store, &extraction.document).await?;
-    match fetched {
+    let completion = match fetched {
         Some(fetched) => {
             let fetch = completed_fetch(fetched);
             complete_document(
@@ -239,7 +239,7 @@ async fn finish_pdf(
                 &extraction.candidates,
                 &[],
             )
-            .await?;
+            .await?
         }
         None => {
             complete_blob_document(
@@ -251,9 +251,9 @@ async fn finish_pdf(
                 &extraction.candidates,
                 &[],
             )
-            .await?;
+            .await?
         }
-    }
-    metrics::counter!("ratatoskr_extractor_runs_total", "outcome" => "succeeded").increment(1);
+    };
+    count_completion(completion);
     Ok(())
 }

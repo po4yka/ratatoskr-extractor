@@ -3,11 +3,11 @@
 use extractor_blob_store::BlobStore;
 use extractor_document_ir::{CandidateDecision, QualityMetrics, QualityReason, stable_document_id};
 use extractor_eventing::{
-    CompletedFetch, Completion, claim_queued_run, complete_document, consume_capture, fail_run,
-    store_document_ir,
+    CompletedFetch, Completion, claim_queued_run, complete_document, consume_cancel,
+    consume_capture, fail_run, store_document_ir,
 };
 use extractor_persistence::test_support::TestDatabase;
-use extractor_test_support::capture::{CaptureCommandJson, sha256_hex};
+use extractor_test_support::capture::{CaptureCommandJson, cancel_command, sha256_hex};
 use extractor_test_support::{MAX_EVENT_BYTES, TemporaryBlobRoot};
 use ratatoskr_document_contracts::{
     ContentDocumentExtracted, Document, DocumentAddress, DocumentBlock, DocumentProvenance,
@@ -21,6 +21,7 @@ use ratatoskr_operation_contracts::{OperationReported, OperationStatus};
 use sqlx::Row as _;
 
 const SUBJECT: &str = "cmd.content.capture.requested.v1";
+const CANCEL_SUBJECT: &str = "cmd.platform.operation.cancel_requested.v1";
 
 #[tokio::test]
 async fn completed_document_and_report_commit_with_one_run()
@@ -316,24 +317,26 @@ struct Completed {
     run_id: uuid::Uuid,
 }
 
-/// Completes one run of a large document under `max_event_bytes`.
+fn capture() -> CaptureCommandJson {
+    CaptureCommandJson::url("https://example.test/article")
+}
+
+/// Completes one run of a large document under `max_event_bytes`. `cancel` arrives while the run
+/// is in progress.
 async fn complete_large_document(
     database: &TestDatabase,
-    key: &str,
+    capture: &CaptureCommandJson,
     max_event_bytes: usize,
+    cancel: Option<&[u8]>,
 ) -> Result<Completed, Box<dyn std::error::Error>> {
     let pool = database.database.pool();
-    consume_capture(
-        pool,
-        SUBJECT,
-        &CaptureCommandJson::url("https://example.test/article")
-            .with_idempotency(key)
-            .to_bytes(),
-    )
-    .await?;
+    consume_capture(pool, SUBJECT, &capture.to_bytes()).await?;
     let run = claim_queued_run(pool, "test-worker", 60, max_event_bytes)
         .await?
         .ok_or("the command did not produce queued work")?;
+    if let Some(cancel) = cancel {
+        consume_cancel(pool, CANCEL_SUBJECT, cancel).await?;
+    }
     let source = blob_ref("text/html", 17, 'a')?;
     let document = document_with_text(
         source.clone(),
@@ -373,7 +376,7 @@ async fn complete_large_document(
     })
 }
 
-/// The terminal operation reports in the outbox.
+/// The operation reports in the outbox that followed the acceptance.
 async fn reported_operations(
     pool: &sqlx::PgPool,
 ) -> Result<Vec<OperationReported>, Box<dyn std::error::Error>> {
@@ -383,16 +386,16 @@ async fn reported_operations(
     )
     .fetch_all(pool)
     .await?;
-    // Intake enqueues the non-terminal acceptance report; only the terminal one is under test.
-    let mut terminal = Vec::new();
+    // Intake enqueues the acceptance report; only the report of the result is under test.
+    let mut reports = Vec::new();
     for payload in payloads {
         let envelope: EventEnvelope = serde_json::from_value(payload)?;
         let report = envelope.payload_as::<OperationReported>()?;
-        if report.status.is_terminal() {
-            terminal.push(report);
+        if report.status != OperationStatus::Queued {
+            reports.push(report);
         }
     }
-    Ok(terminal)
+    Ok(reports)
 }
 
 /// XR-021 CONTRACTS.md R3-14 rule 2: the public code and safe message of each closed failure
@@ -508,7 +511,8 @@ async fn an_oversize_document_is_reported_partial_and_no_event_is_enqueued()
 -> Result<(), Box<dyn std::error::Error>> {
     let database = TestDatabase::create().await?;
     let pool = database.database.pool();
-    let completed = complete_large_document(&database, "oversize", SMALLEST_EVENT_LIMIT).await?;
+    let completed =
+        complete_large_document(&database, &capture(), SMALLEST_EVENT_LIMIT, None).await?;
     assert_eq!(completed.completion, Completion::Applied);
 
     let document_events: i64 = sqlx::query_scalar(
@@ -552,31 +556,105 @@ async fn an_oversize_document_is_reported_partial_and_no_event_is_enqueued()
     Ok(())
 }
 
-#[tokio::test]
-async fn a_document_under_the_limit_still_succeeds() -> Result<(), Box<dyn std::error::Error>> {
-    let database = TestDatabase::create().await?;
-    let pool = database.database.pool();
-    // The very document the oversize test refuses, under the production default limit.
-    let completed = complete_large_document(&database, "under-limit", MAX_EVENT_BYTES).await?;
-    assert_eq!(completed.completion, Completion::Applied);
-
-    let document_events: i64 = sqlx::query_scalar(
-        "select count(*) from extractor.outbox_events
+/// The one published document fact.
+async fn published_document(
+    pool: &sqlx::PgPool,
+) -> Result<ContentDocumentExtracted, Box<dyn std::error::Error>> {
+    let payload: serde_json::Value = sqlx::query_scalar(
+        "select payload from extractor.outbox_events
           where subject = 'evt.content.document.extracted.v1'",
     )
     .fetch_one(pool)
     .await?;
-    assert_eq!(document_events, 1);
+    Ok(serde_json::from_value::<EventEnvelope>(payload)?.payload_as()?)
+}
+
+#[tokio::test]
+async fn a_capture_of_platform_goes_on_until_its_analysis_ends()
+-> Result<(), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let pool = database.database.pool();
+    // The very document the oversize test refuses, under the production default limit.
+    let capture = capture();
+    let completed = complete_large_document(&database, &capture, MAX_EVENT_BYTES, None).await?;
+    assert_eq!(completed.completion, Completion::Applied);
+
+    let fact = published_document(pool).await?;
+    assert_eq!(
+        fact.operation_id.map(|operation| operation.0),
+        Some(capture.operation_id),
+        "the consumer of the document ends the operation"
+    );
+    let reports = reported_operations(pool).await?;
+    let [report] = reports.as_slice() else {
+        return Err("expected one operation report".into());
+    };
+    assert_eq!(report.status, OperationStatus::Running);
+    assert_eq!(
+        report
+            .stage
+            .as_ref()
+            .map(ratatoskr_operation_contracts::OperationStage::as_str),
+        Some("analysis")
+    );
+    let [result] = report.results.as_slice() else {
+        return Err("the document must be in the results".into());
+    };
+    assert_eq!(result.result_kind.as_str(), "content.document");
+    assert_eq!(report.warnings.len(), 0);
+    report.validate()?;
+    database.cleanup().await?;
+    Ok(())
+}
+
+/// X owns the operation of its capture and accepts only a success from the extractor.
+#[tokio::test]
+async fn a_capture_of_x_ends_with_its_document() -> Result<(), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let pool = database.database.pool();
+    let mut capture = capture();
+    "ratatoskr-x".clone_into(&mut capture.producer);
+    complete_large_document(&database, &capture, MAX_EVENT_BYTES, None).await?;
+
+    assert!(published_document(pool).await?.operation_id.is_none());
     let reports = reported_operations(pool).await?;
     let [report] = reports.as_slice() else {
         return Err("expected one operation report".into());
     };
     assert_eq!(report.status, OperationStatus::Succeeded);
-    assert_eq!(
-        report.warnings,
-        [] as [ratatoskr_error_contracts::WarningEnvelope; 0]
+    assert!(report.stage.is_none());
+    assert_eq!(report.results.len(), 1);
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_before_the_result_withholds_the_result() -> Result<(), Box<dyn std::error::Error>>
+{
+    let database = TestDatabase::create().await?;
+    let pool = database.database.pool();
+    let capture = capture();
+    let cancel = cancel_command(
+        capture.operation_id,
+        capture.tenant_user,
+        "ratatoskr-platform",
     );
-    report.validate()?;
+    let completed =
+        complete_large_document(&database, &capture, MAX_EVENT_BYTES, Some(&cancel)).await?;
+    assert_eq!(completed.completion, Completion::Cancelled);
+
+    let facts: i64 = sqlx::query_scalar(
+        "select count(*) from extractor.outbox_events
+          where subject = 'evt.content.document.extracted.v1'",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(facts, 0, "nothing hands the operation over");
+    let reports = reported_operations(pool).await?;
+    let [report] = reports.as_slice() else {
+        return Err("expected one operation report".into());
+    };
+    assert_eq!(report.status, OperationStatus::Cancelled);
     database.cleanup().await?;
     Ok(())
 }
@@ -634,7 +712,7 @@ async fn verify_completion(
     let rows = sqlx::query(
         "select subject, payload from extractor.outbox_events
           where subject = 'evt.content.document.extracted.v1'
-             or payload->'payload'->>'status' = 'succeeded'
+             or payload->'payload'->>'status' = 'running'
           order by subject",
     )
     .fetch_all(pool)
@@ -649,7 +727,7 @@ async fn verify_completion(
     assert_eq!(&emitted.document_blob, ir_blob);
     let report_envelope: EventEnvelope = serde_json::from_value(report_row.try_get("payload")?)?;
     let report = report_envelope.payload_as::<OperationReported>()?;
-    assert_eq!(report.status, OperationStatus::Succeeded);
+    assert_eq!(report.status, OperationStatus::Running);
     assert_eq!(report.operation_id.to_string(), operation_id.to_string());
     assert_eq!(report.results.len(), 1);
     let result = report
