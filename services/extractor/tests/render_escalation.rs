@@ -23,7 +23,16 @@ fn nats_url() -> String {
 
 const ESCALATION_SHELL: &[u8] =
     b"<html><body><div id=\"root\"></div><script src=\"/app.js\"></script></body></html>";
-const ESCALATION_RENDERED: &[u8] = b"<html><body><div id=\"root\"><p>Hydrated fixture content for the escalated run carries more than the threshold of deterministic prose so the shared evaluator accepts it.</p></div></body></html>";
+/// Sentence that only the rendered page has. The page itself is windows-1251 and says so.
+const ESCALATION_SENTENCE: &str = "Содержимое появилось только после отрисовки, и его достаточно, чтобы общая оценка приняла документ.";
+
+/// The worker returns the DOM in UTF-8, but the DOM keeps this `<meta>` declaration of the source.
+fn rendered_page() -> Vec<u8> {
+    extractor_test_support::windows_1251(&format!(
+        "<html><head><meta charset=\"windows-1251\"></head><body><div id=\"root\">\
+         <p>{ESCALATION_SENTENCE}</p></div></body></html>"
+    ))
+}
 
 #[tokio::test]
 #[allow(
@@ -44,13 +53,11 @@ async fn empty_shell_escalates_and_completes_from_rendered_dom()
             http::header::CONTENT_TYPE,
             http::HeaderValue::from_static("text/html"),
         ),
-        extractor_test_support::ScriptedResponse::chunks([bytes::Bytes::from_static(
-            ESCALATION_RENDERED,
-        )])
-        .with_header(
-            http::header::CONTENT_TYPE,
-            http::HeaderValue::from_static("text/html"),
-        ),
+        extractor_test_support::ScriptedResponse::chunks([bytes::Bytes::from(rendered_page())])
+            .with_header(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("text/html"),
+            ),
     ])
     .await?;
     let database = TestDatabase::create().await?;
@@ -136,6 +143,13 @@ async fn empty_shell_escalates_and_completes_from_rendered_dom()
     assert_eq!(facts.0, "succeeded");
     assert_eq!(facts.1, 1);
     assert_eq!(facts.2, 1);
+    let event: String = sqlx::query_scalar(
+        "select payload::text from extractor.outbox_events
+          where subject = 'evt.content.document.extracted.v1'",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert!(event.contains(ESCALATION_SENTENCE), "{event}");
     // Only the two scripted navigations count: current Chrome builds issue extra
     // incidental subresource requests (favicon and friends) that the worker denies,
     // so raw request totals are not hermetic across browser releases.

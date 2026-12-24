@@ -3,7 +3,8 @@
 use extractor_blob_store::BlobStore;
 use extractor_core::{ParserConfig, PdfConfig, ProvidersConfig, RenderConfig, YoutubeConfig};
 use extractor_document_ir::{
-    DocumentIrError, HtmlDocumentInput, HtmlExtraction, ParseLimits, from_html,
+    DocumentIrError, HtmlDocumentInput, HtmlExtraction, ParseLimits, declared_charset, decode_html,
+    from_html,
 };
 use extractor_eventing::{
     CompletedFetch, RenderBus, RenderOutcome, RenderRequestError, ResolutionStep,
@@ -170,12 +171,14 @@ async fn complete_html(
     };
     let owner = run.owner;
     let parse_started = std::time::Instant::now();
+    let charset = transport_charset(&fetched);
     let document = tokio::task::spawn_blocking(move || {
         from_html(
             HtmlDocumentInput {
                 owner,
                 source_address: address,
                 source_blob: raw,
+                transport_charset: charset,
                 bytes: &bytes,
             },
             limits,
@@ -192,7 +195,7 @@ async fn complete_html(
             // no escalation of its own. The remaining gates decide first; the
             // durable slot consumption is then the authoritative budget check on
             // the permitted path, so concurrent runs can never exceed the ceiling.
-            let empty_shell = is_empty_shell(&raw_html)
+            let empty_shell = is_empty_shell(&raw_html, charset)
                 && candidates.iter().all(|c| c.metrics.text_characters < 120);
             let decision = escalation::decide(&escalation::EscalationInputs {
                 quality_rejected: true,
@@ -239,13 +242,12 @@ async fn complete_html(
         }
     };
     let ir_blob = store_document_ir(store, &extraction.document).await?;
-    let fetch = completed_fetch(&fetched);
     complete_document(
         pool,
         run,
         &extraction.document,
         &ir_blob,
-        &fetch,
+        &completed_fetch(&fetched),
         &extraction.candidates,
         &[],
     )
@@ -431,6 +433,7 @@ pub(crate) fn completed_fetch(fetched: &FetchResult) -> CompletedFetch<'_> {
         final_url: fetched.final_url.as_str(),
         http_status: fetched.status,
         media_type: &fetched.media_type,
+        declared_charset: transport_charset(fetched),
         wire_bytes: fetched.wire_bytes,
         decoded_bytes: fetched.decoded_bytes,
         attempts: fetched.metadata.attempts,
@@ -456,9 +459,18 @@ pub(crate) const fn fetch_retryable(error: &extractor_safe_fetch::SafeFetchError
     )
 }
 
+/// Encoding named by the `Content-Type` header of the response, when it names a known one.
+pub(crate) fn transport_charset(fetched: &FetchResult) -> Option<&'static str> {
+    fetched
+        .metadata
+        .declared_media_type
+        .as_deref()
+        .and_then(declared_charset)
+}
+
 /// Empty-shell evidence: hydration mount markers in bytes that yielded almost no text.
-fn is_empty_shell(raw_html: &[u8]) -> bool {
-    let haystack = String::from_utf8_lossy(raw_html);
+fn is_empty_shell(raw_html: &[u8], charset: Option<&str>) -> bool {
+    let haystack = decode_html(raw_html, charset);
     ["id=\"root\"", "id=\"app\"", "__NEXT_DATA__"]
         .iter()
         .any(|marker| haystack.contains(marker))
@@ -601,6 +613,9 @@ async fn escalate_to_render(
                         owner,
                         source_address: address,
                         source_blob: completed.dom.clone(),
+                        // The worker serializes the DOM as UTF-8, and the DOM can still hold the
+                        // `<meta>` declaration of the source encoding.
+                        transport_charset: Some("UTF-8"),
                         bytes: &rendered,
                     },
                     parse_limits,

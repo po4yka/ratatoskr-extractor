@@ -20,6 +20,8 @@ pub struct FetchRecord<'a> {
     pub http_status: u16,
     /// Effective media type.
     pub media_type: &'a str,
+    /// Encoding that the `Content-Type` header named, by its Encoding Standard name.
+    pub declared_charset: Option<&'a str>,
     /// Compressed bytes received.
     pub wire_bytes: u64,
     /// Decoded bytes stored.
@@ -109,8 +111,8 @@ pub async fn record_fetch(pool: &PgPool, record: &FetchRecord<'_>) -> Result<(),
     let result = sqlx::query(
         "insert into extractor.fetches
              (fetch_id, run_id, final_url, http_status, media_type, wire_bytes, decoded_bytes,
-              attempts, cache_outcome, etag, last_modified, fetched_at)
-         select $1, $2, $4, $5, $6, $7, $8, $9, $10, $11, $12, transaction_timestamp()
+              attempts, cache_outcome, etag, last_modified, declared_charset, fetched_at)
+         select $1, $2, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, transaction_timestamp()
            from extractor.extraction_runs
           where run_id = $2 and owner_id = $3",
     )
@@ -126,6 +128,7 @@ pub async fn record_fetch(pool: &PgPool, record: &FetchRecord<'_>) -> Result<(),
     .bind(record.cache_outcome)
     .bind(record.etag)
     .bind(record.last_modified)
+    .bind(record.declared_charset)
     .execute(pool)
     .await
     .map_err(PersistenceError::Query)?;

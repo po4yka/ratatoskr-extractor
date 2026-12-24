@@ -24,6 +24,7 @@ fn node_budget_refuses_pathological_html() -> Result<(), Box<dyn std::error::Err
             owner: UserId::parse("018f0000-0000-7000-8000-000000000100")?,
             source_address: DocumentAddress::parse("https://example.com/pathological")?,
             source_blob: source,
+            transport_charset: None,
             bytes: b"<html><body><div><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span></div></body></html>",
         },
         ParseLimits {

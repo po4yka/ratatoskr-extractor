@@ -15,6 +15,7 @@ fn one_dom_produces_ordered_shared_blocks_and_provenance() -> Result<(), Box<dyn
             owner: UserId::parse("018f0000-0000-7000-8000-000000000100")?,
             source_address: DocumentAddress::parse("https://example.com/article")?,
             source_blob: source.clone(),
+            transport_charset: None,
             bytes: br#"<!doctype html><html lang="en"><head><title>  Ratatoskr   Notes </title></head><body><h1> First </h1><p>Hello world. This paragraph records enough verified detail to remain useful after deterministic quality evaluation.</p><h2>Second</h2><p>More text follows with concrete context, complete sentences, and evidence for every downstream reader.</p></body></html>"#,
         },
         ParseLimits {
@@ -78,6 +79,7 @@ fn malformed_html_is_recovered_deterministically() -> Result<(), Box<dyn std::er
                 owner,
                 source_address: source_address.clone(),
                 source_blob: source.clone(),
+                transport_charset: None,
                 bytes: b"<title>Broken<title><body><h1>Heading<p>first<h2>Next<p>second",
             },
             ParseLimits {
@@ -109,6 +111,7 @@ fn document_ir_blocks_receive_unique_identifiers() -> Result<(), Box<dyn std::er
             owner: UserId::parse("018f0000-0000-7000-8000-000000000100")?,
             source_address: DocumentAddress::parse("https://example.com/identified")?,
             source_blob: source,
+            transport_charset: None,
             bytes: br"<article><h1>Heading</h1><p>This paragraph contains enough concrete evidence to satisfy the deterministic quality evaluator for this test, including a second sentence with provenance-relevant details and a third sentence that makes the normalized content comfortably exceed the minimum text threshold.</p></article>",
         },
         ParseLimits {

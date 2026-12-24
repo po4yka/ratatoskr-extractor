@@ -78,6 +78,7 @@ create table extractor.fetches (
     final_url            text        not null,
     http_status          integer     not null,
     media_type           text        not null,
+    declared_charset     text,
     wire_bytes           bigint      not null,
     decoded_bytes        bigint      not null,
     attempts             integer     not null,

@@ -5,7 +5,8 @@
 Implemented records:
 
 - `sources`: owner, original/normalized/canonical URL, host, classification.
-- `fetches`: final URL, status, media type, sizes, attempts, cache outcome and validators, time.
+- `fetches`: final URL, status, media type, the encoding the header named, sizes, attempts, cache
+  outcome and validators, time.
 - `artifacts`: `BlobRef` fields of the raw source, Document IR, diagnostics and archived media.
 - `extraction_runs`: versions, policy, lifecycle, operation/correlation, and the blob claim of a blob
   capture.

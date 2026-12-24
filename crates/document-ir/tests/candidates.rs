@@ -13,6 +13,7 @@ fn semantic_article_beats_page_chrome() -> Result<(), Box<dyn std::error::Error>
             owner: UserId::parse("018f0000-0000-7000-8000-000000000100")?,
             source_address: DocumentAddress::parse("https://example.com/noisy")?,
             source_blob: blob_ref()?,
+            transport_charset: None,
             bytes: br"<!doctype html><html><head><title>Forest Dispatch</title></head><body>
                 <nav><p>Nav products pricing company account</p></nav>
                 <article><h1>Forest Dispatch</h1><p>The first field report contains enough useful article text to describe the route through the forest in detail.</p><p>The second report confirms the destination and records the evidence needed by every later reader.</p></article>

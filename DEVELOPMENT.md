@@ -43,7 +43,7 @@ tools/run-corpus-performance.sh --check
 
 ### Golden corpus and fuzzing
 
-`tools/corpus` owns five offline repository-owned fixtures that exercise HTML, direct PDF, Hacker
+`tools/corpus` owns six offline repository-owned fixtures that exercise HTML, direct PDF, Hacker
 News, Reddit, and YouTube transcript conversion. Read-only verification runs with the corpus test.
 An expected Document IR changes only through one explicitly named case, then its diff must be
 reviewed:
