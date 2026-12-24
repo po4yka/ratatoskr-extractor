@@ -28,13 +28,14 @@ A render is considered only when a direct HTML extraction ends in a quality reje
 - `render.max_escalations_per_day` is 500. Concurrent runs cannot exceed it: with one unit left, one run gets it and the other is denied.
 - A denial publishes no command, spends no unit, is stored on the run as a `render_policy` step, and leaves the run failed as `quality`.
 - An approval spends one unit, then publishes exactly one command. The unit stays spent when the publish fails.
-- The extractor waits at most the render budget. It does not renew the run lease meanwhile, so `bus.worker_lease_seconds` (60) must stay above `render.total_timeout_ms`; nothing checks this.
+- One extractor process has at most one render in flight. A second run waits for its turn before its command is published, after its unit of the day budget is spent. `docs/INTERFACES.md` gives the reason.
+- From its own publish on, the extractor waits at most the render budget.
 - Returned DOM is verified in the worker's store (`render.worker_blobs_root`) and goes, read as UTF-8, through the same parser, candidates, evaluator and events as fetched HTML. Provenance names the rendered artifact. A second quality rejection ends the run; there is no second render.
 - A worker failure ends the run with the worker's class. No answer in time is `navigation_timeout`.
 
 Limits: `render.navigation_timeout_ms` 15000, `render.total_timeout_ms` 45000, 8 MiB of DOM.
 
-Tests: `services/extractor/tests/render_escalation.rs`, `crates/eventing/tests/render_budget.rs`.
+Tests: `services/extractor/tests/render_escalation.rs`, `crates/eventing/tests/render_budget.rs`, `crates/eventing/tests/authorized_bus.rs`.
 
 ## Worker
 

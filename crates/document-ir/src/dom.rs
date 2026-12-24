@@ -9,15 +9,39 @@ use html5ever::{Attribute, ParseOpts, QualName, driver, expanded_name, local_nam
 #[derive(Debug)]
 pub(super) struct HtmlDom {
     tree: Tree<Node>,
+    attributes: usize,
 }
 
+/// Source bytes parsed between two checks of the limits.
+const PARSE_CHUNK_BYTES: usize = 64 * 1_024;
+/// Attributes allowed for each allowed node. An attribute takes as much memory as a short text.
+const ATTRIBUTES_PER_NODE: usize = 8;
+
 impl HtmlDom {
-    pub(super) fn parse(source: &str) -> Self {
-        driver::parse_document(DomSink::new(Self::new()), ParseOpts::default()).one(source)
+    /// Parses `source`, or returns `None` as soon as the tree has more than `max_nodes` nodes or
+    /// more than [`ATTRIBUTES_PER_NODE`] times as many attributes. The source goes in by chunks, so
+    /// that a page over the limit is dropped before its whole tree is in memory.
+    pub(super) fn parse(source: &str, max_nodes: usize) -> Option<Self> {
+        let max_attributes = max_nodes.saturating_mul(ATTRIBUTES_PER_NODE);
+        let mut parser = driver::parse_document(DomSink::new(Self::new()), ParseOpts::default());
+        let mut rest = source;
+        while !rest.is_empty() {
+            let (chunk, tail) = rest.split_at(rest.floor_char_boundary(PARSE_CHUNK_BYTES));
+            parser.process(chunk.into());
+            let dom = parser.tokenizer.sink.sink.0.borrow();
+            if dom.node_count() > max_nodes || dom.attributes > max_attributes {
+                return None;
+            }
+            drop(dom);
+            rest = tail;
+        }
+        // The parser adds the elements that the source leaves out only when the input ends.
+        let dom = parser.finish();
+        (dom.node_count() <= max_nodes).then_some(dom)
     }
 
-    pub(super) fn node_count(&self) -> usize {
-        self.tree.nodes().count()
+    fn node_count(&self) -> usize {
+        self.tree.nodes().len()
     }
 
     pub(super) fn elements(&self) -> impl Iterator<Item = Element<'_>> {
@@ -27,6 +51,7 @@ impl HtmlDom {
     fn new() -> Self {
         Self {
             tree: Tree::new(Node::new(NodeKind::Document)),
+            attributes: 0,
         }
     }
 }
@@ -141,6 +166,7 @@ impl TreeSink for DomSink {
     ) -> Self::Handle {
         let template = name.expanded() == expanded_name!(html "template");
         let mut dom = self.0.borrow_mut();
+        dom.attributes = dom.attributes.saturating_add(attrs.len());
         let mut node = dom.tree.orphan(Node::element(name, attrs));
         if template {
             node.append(Node::new(NodeKind::Fragment));

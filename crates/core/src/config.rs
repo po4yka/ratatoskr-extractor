@@ -15,6 +15,8 @@ const FIXED_CAPTURE_DURABLE: &str = "ratatoskr_extractor_capture";
 const DEFAULT_MAX_EVENT_BYTES: usize = 8_000_000;
 /// Accepted `bus.max_event_bytes`: the lowest value is 64 KiB, the highest the broker's 8 MiB.
 const MAX_EVENT_BYTES_RANGE: std::ops::RangeInclusive<usize> = 65_536..=8_388_608;
+/// Accepted `worker.memory_budget_bytes`: 64 MiB to 64 GiB.
+const MEMORY_BUDGET_RANGE: std::ops::RangeInclusive<u64> = 67_108_864..=68_719_476_736;
 
 /// All validated process configuration.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -42,6 +44,8 @@ pub struct ExtractorConfig {
     pub shutdown: ShutdownConfig,
     /// Logging and trace export.
     pub telemetry: TelemetryConfig,
+    /// How much work runs at the same time.
+    pub worker: WorkerConfig,
     /// `YouTube` adapter limits and gated media archival settings.
     pub youtube: YoutubeConfig,
 }
@@ -232,6 +236,17 @@ pub struct ShutdownConfig {
     pub grace_seconds: u64,
 }
 
+/// Bounds on the runs in progress.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerConfig {
+    /// Maximum runs in progress. Not above `fetch.per_host_concurrency`, so that parallel captures
+    /// of one host never refuse each other a connection.
+    pub max_parallel_runs: usize,
+    /// Memory that the parsers of all runs may be expected to use together.
+    pub memory_budget_bytes: u64,
+}
+
 /// Logging and trace export configuration.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -353,6 +368,10 @@ impl ExtractorConfig {
                 log_filter: "info,tower_http=info,hyper=warn,h2=warn".to_owned(),
                 otlp: None,
             },
+            worker: WorkerConfig {
+                max_parallel_runs: 4,
+                memory_budget_bytes: 512 * 1_024 * 1_024,
+            },
             youtube: YoutubeConfig {
                 transcript: YoutubeTranscriptConfig {
                     languages: vec!["en".to_owned()],
@@ -449,6 +468,11 @@ fn validate(config: &ExtractorConfig) -> Vec<ConfigViolation> {
     validate_database(&config.database, &mut violations);
     validate_bus(&config.bus, config.fetch.total_timeout_ms, &mut violations);
     validate_fetch(&config.fetch, &mut violations);
+    validate_worker(
+        &config.worker,
+        config.fetch.per_host_concurrency,
+        &mut violations,
+    );
     validate_render(&config.render, &mut violations);
     validate_youtube(&config.youtube, &mut violations);
     for (valid, key) in [
@@ -614,6 +638,25 @@ fn validate_fetch(config: &FetchConfig, violations: &mut Vec<ConfigViolation>) {
         config.max_decoded_bytes >= config.max_wire_bytes,
         "fetch.max_decoded_bytes",
         "must not be smaller than the wire-byte limit",
+        violations,
+    );
+}
+
+fn validate_worker(
+    config: &WorkerConfig,
+    per_host_concurrency: usize,
+    violations: &mut Vec<ConfigViolation>,
+) {
+    require(
+        (1..=per_host_concurrency).contains(&config.max_parallel_runs),
+        "worker.max_parallel_runs",
+        "must be between 1 and fetch.per_host_concurrency",
+        violations,
+    );
+    require(
+        MEMORY_BUDGET_RANGE.contains(&config.memory_budget_bytes),
+        "worker.memory_budget_bytes",
+        "must be between 64 MiB and 64 GiB",
         violations,
     );
 }

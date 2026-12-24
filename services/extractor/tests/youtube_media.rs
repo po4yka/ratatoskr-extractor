@@ -254,6 +254,36 @@ async fn oversized_item_aborts_and_writes_no_accounting_rows()
 }
 
 #[tokio::test]
+async fn parallel_runs_of_one_video_download_it_once() -> Result<(), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let pool = database.database.pool();
+    let root = TemporaryBlobRoot::create().await?;
+    let store = BlobStore::new(root.path());
+    let config = enabled_config(1 << 20, 1 << 20);
+    let first = succeeded_run(pool, "https://www.youtube.com/watch?v=A").await?;
+    let second = succeeded_run(pool, "https://www.youtube.com/watch?v=A").await?;
+    let fake = TinyFake {
+        calls: AtomicUsize::new(0),
+    };
+    let archiver = MediaArchiver::new(pool, &store, &config.youtube, &fake);
+
+    let address = "https://www.youtube.com/watch?v=A";
+    let (one, other) = tokio::join!(
+        archiver.archive_video(first, VIDEO_A, address),
+        archiver.archive_video(second, VIDEO_A, address),
+    );
+
+    let outcomes = [one?, other?];
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "{outcomes:?}");
+    assert!(
+        outcomes.contains(&ArchivalOutcome::SkippedDuplicate),
+        "{outcomes:?}"
+    );
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn exhausted_total_budget_skips_before_any_download() -> Result<(), Box<dyn std::error::Error>>
 {
     let database = TestDatabase::create().await?;

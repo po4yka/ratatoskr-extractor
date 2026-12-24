@@ -55,7 +55,7 @@ Render concurrency is limited to one in-flight request per process:
 `ratatoskr_extractor_render_awaits` is a single shared durable with no acknowledgement, so every
 completion it delivers is consumed whichever request polled it. A second concurrent render, or a
 second extractor process on the same durable, would drop completions meant for the other request and
-time out. The worker loop is serial, which keeps this safe today.
+time out. The worker runs several captures at once, so `RenderBus` lets one request through at a time.
 
 ## Internal boundaries
 

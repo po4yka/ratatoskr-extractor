@@ -289,39 +289,63 @@ async fn a_render_request_is_awaited_through_the_fixed_durable()
         };
         let command: RenderCommand =
             serde_json::from_slice(&message.payload).map_err(|error| error.to_string())?;
-        let completed = RenderCompleted {
-            render_id: command.render_id,
-            final_url: command.url,
-            dom: BlobRef {
-                owner_service: BlobOwner::parse("ratatoskr-browser-worker")
-                    .map_err(|error| error.to_string())?,
-                digest: ContentDigest {
-                    algorithm: DigestAlgorithm::Sha256,
-                    hex: DigestHex::parse(&"a".repeat(64)).map_err(|error| error.to_string())?,
-                },
-                media_type: MediaType::parse("text/html").map_err(|error| error.to_string())?,
-                length_bytes: 10,
-            },
-            evidence: NetworkEvidence {
-                hops: Vec::new(),
-                blocked_requests: 0,
-            },
-        };
-        admin
-            .publish(
-                RENDER_COMPLETED_SUBJECT,
-                serde_json::to_vec(&completed)
-                    .map_err(|error| error.to_string())?
-                    .into(),
-            )
+        complete_render(&admin, &command)
             .await
-            .map_err(|error| error.to_string())?
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(())
+            .map_err(|error| error.to_string())
     });
 
-    let command = RenderCommand {
+    let command = render_command(render_id);
+    let bus = RenderBus::new(publisher.context().clone(), false);
+    let outcome = request_render(&bus, &command).await?;
+    stub.await??;
+
+    let RenderOutcome::Completed(completed) = outcome else {
+        return Err("the stub answered with a completion".into());
+    };
+    assert_eq!(completed.render_id, render_id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_process_has_one_render_in_flight() -> Result<(), Box<dyn std::error::Error>> {
+    let harness = Harness::start(true).await?;
+    let publisher = harness.extractor().await?;
+    let admin_client = async_nats::ConnectOptions::with_user_and_password(
+        AuthorizedBroker::ADMIN_USER.to_owned(),
+        harness.broker.admin_password().to_owned(),
+    )
+    .connect(harness.broker.url())
+    .await?;
+    let mut requests = admin_client.subscribe(RENDER_REQUESTED_SUBJECT).await?;
+    jetstream::new(admin_client.clone()).query_account().await?;
+
+    // Clones of one bus are what the parallel runs of one process hold.
+    let bus = RenderBus::new(publisher.context().clone(), false);
+    let runs = [uuid::Uuid::now_v7(), uuid::Uuid::now_v7()].map(|render_id| {
+        let bus = bus.clone();
+        tokio::spawn(async move { request_render(&bus, &render_command(render_id)).await })
+    });
+
+    let first = requests.next().await.ok_or("no render request arrived")?;
+    let early = tokio::time::timeout(Duration::from_millis(500), requests.next()).await;
+    assert!(
+        early.is_err(),
+        "the second request must wait: either run could consume the answer of the other"
+    );
+    complete_render(&harness.admin, &serde_json::from_slice(&first.payload)?).await?;
+    let second = tokio::time::timeout(Duration::from_secs(10), requests.next())
+        .await?
+        .ok_or("the second render request never arrived")?;
+    complete_render(&harness.admin, &serde_json::from_slice(&second.payload)?).await?;
+
+    for run in runs {
+        assert!(matches!(run.await??, RenderOutcome::Completed(_)));
+    }
+    Ok(())
+}
+
+fn render_command(render_id: uuid::Uuid) -> RenderCommand {
+    RenderCommand {
         render_id,
         operation_id: uuid::Uuid::now_v7(),
         correlation_id: "operation:authorized-bus".to_owned(),
@@ -332,15 +356,38 @@ async fn a_render_request_is_awaited_through_the_fixed_durable()
             total_timeout_ms: 15_000,
             max_dom_bytes: 4_096,
         },
-    };
-    let bus = RenderBus::new(publisher.context().clone(), false);
-    let outcome = request_render(&bus, &command).await?;
-    stub.await??;
+    }
+}
 
-    let RenderOutcome::Completed(completed) = outcome else {
-        return Err("the stub answered with a completion".into());
+/// Publishes the completion that the browser worker would send for `command`.
+async fn complete_render(
+    admin: &jetstream::Context,
+    command: &RenderCommand,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let completed = RenderCompleted {
+        render_id: command.render_id,
+        final_url: command.url.clone(),
+        dom: BlobRef {
+            owner_service: BlobOwner::parse("ratatoskr-browser-worker")?,
+            digest: ContentDigest {
+                algorithm: DigestAlgorithm::Sha256,
+                hex: DigestHex::parse(&"a".repeat(64))?,
+            },
+            media_type: MediaType::parse("text/html")?,
+            length_bytes: 10,
+        },
+        evidence: NetworkEvidence {
+            hops: Vec::new(),
+            blocked_requests: 0,
+        },
     };
-    assert_eq!(completed.render_id, render_id);
+    admin
+        .publish(
+            RENDER_COMPLETED_SUBJECT,
+            serde_json::to_vec(&completed)?.into(),
+        )
+        .await?
+        .await?;
     Ok(())
 }
 

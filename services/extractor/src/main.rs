@@ -6,18 +6,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use extractor_blob_store::BlobStore;
-use extractor_core::{
-    ExtractorConfig, ParserConfig, PdfConfig, ProvidersConfig, RenderConfig, YoutubeConfig,
-};
+use extractor_core::ExtractorConfig;
 use extractor_eventing::{
-    NatsPublisher, OutboxHealth, RenderBus, claim_queued_run, run_command_consumer,
-    run_outbox_once, verify_bus_topology,
+    NatsPublisher, OutboxHealth, RenderBus, run_command_consumer, run_outbox_once,
+    verify_bus_topology,
 };
 use extractor_persistence::Database;
 use extractor_safe_fetch::SafeFetcher;
 use extractor_service::{
-    AdmissionController, ProcessError, RuntimeHealth, ShutdownCoordinator, admin_router,
-    process_run,
+    AdmissionController, ProcessError, RuntimeHealth, ShutdownCoordinator, Worker, admin_router,
 };
 use secrecy::ExposeSecret as _;
 use tokio::task::JoinSet;
@@ -171,7 +168,6 @@ fn spawn_background_loops(
     admission: AdmissionController,
     background_cancel: &CancellationToken,
 ) {
-    let bus = RenderBus::new(publisher.context().clone(), config.bus.provision_topology);
     tasks.spawn({
         let publisher = publisher.clone();
         let pool = database.pool().clone();
@@ -205,23 +201,16 @@ fn spawn_background_loops(
         config.bus.poll_interval_ms,
         background_cancel.child_token(),
     ));
-    tasks.spawn(worker_loop(
-        database.pool().clone(),
+    let worker = Worker {
+        pool: database.pool().clone(),
         fetcher,
         store,
         telegram,
-        config.parser.clone(),
-        config.pdf.clone(),
-        config.providers.clone(),
-        config.render.clone(),
-        config.youtube.clone(),
-        bus,
-        config.bus.worker_lease_seconds,
-        config.bus.max_event_bytes,
-        config.bus.poll_interval_ms,
+        bus: RenderBus::new(publisher.context().clone(), config.bus.provision_topology),
         admission,
-        background_cancel.child_token(),
-    ));
+        config: config.clone(),
+    };
+    tasks.spawn(worker.run(background_cancel.child_token()));
 }
 
 /// Relays outbox rows. A publisher that keeps being refused withdraws readiness through
@@ -276,66 +265,6 @@ async fn dependency_loop(
                 health.mark_dependencies_healthy(database_healthy && publisher.is_connected());
             }
         }
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the worker loop owns one handle for each process resource and finite budget"
-)]
-async fn worker_loop(
-    pool: sqlx::PgPool,
-    fetcher: SafeFetcher,
-    store: BlobStore,
-    telegram: BlobStore,
-    parser: ParserConfig,
-    pdf: PdfConfig,
-    providers: ProvidersConfig,
-    render: RenderConfig,
-    youtube: YoutubeConfig,
-    bus: RenderBus,
-    lease_seconds: i32,
-    max_event_bytes: usize,
-    poll_interval_ms: u64,
-    admission: AdmissionController,
-    cancellation: CancellationToken,
-) -> Result<(), ProcessError> {
-    let mut interval = tokio::time::interval(Duration::from_millis(poll_interval_ms));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => return Ok(()),
-            _ = interval.tick() => {}
-        }
-        let Ok(permit) = admission.try_admit() else {
-            return Ok(());
-        };
-        let Some(run) =
-            claim_queued_run(&pool, "extractor", lease_seconds, max_event_bytes).await?
-        else {
-            drop(permit);
-            continue;
-        };
-        let forced = permit.cancellation_token();
-        tokio::select! {
-            biased;
-            () = forced.cancelled() => {}
-            result = process_run(
-                &pool,
-                &fetcher,
-                &store,
-                &telegram,
-                &parser,
-                &pdf,
-                &providers,
-                &render,
-                &youtube,
-                &bus,
-                &run,
-            ) => result?,
-        }
-        drop(permit);
     }
 }
 

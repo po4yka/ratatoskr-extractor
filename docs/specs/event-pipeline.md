@@ -14,9 +14,20 @@ Tests: `crates/eventing/tests/inbox.rs`, `services/extractor/tests/command_pipel
 
 ## Runs
 
-- A worker claims a run with a lease of `bus.worker_lease_seconds`, oldest first, one run at a time. A run whose lease expired can be claimed again. The claim carries the owner and the classification, so routing needs no second read.
+- A worker claims a run with a lease of `bus.worker_lease_seconds`, oldest first. A run whose lease expired can be claimed again. The worker renews the lease three times per period while the run is in progress, so a run longer than one period is not started twice. The claim carries the owner and the classification, so routing needs no second read.
 - States: `queued`, `running`, `succeeded`, `failed`. A second completion of a finished run changes nothing.
+- At most `worker.max_parallel_runs` runs (4) are in progress. A slow page therefore does not hold up the captures after it. Runs can end in another order than they were queued.
 - A failed run is not tried again. `retryable` in the report tells the client whether a new capture can help; it is true only for transport, DNS, timeout and overload failures of a fetch.
+
+## Memory
+
+- The runs in progress share `worker.memory_budget_bytes` (512 MiB). A run waits for its part before it reads stored bytes to parse them, and returns it when its result is committed. It holds nothing while it fetches, waits for the browser or archives media.
+- The part is an estimate from the size of the input: 72 times the bytes of a page, a provider payload or a caption track. A PDF takes the whole budget, because the size of compressed streams does not show what the parser needs.
+- A part above the budget counts as the whole budget. Such a run is not refused: it waits until no other run parses.
+- Runs get memory in the order in which they asked. A run returns its old part before it asks for a new one, so runs never block each other.
+- The estimate does not limit the allocator. The hard limit is `MemoryMax` of the systemd unit, which also sets `MALLOC_ARENA_MAX=2`; without that setting glibc keeps several times the memory that is in use.
+
+Tests: `services/extractor/tests/parallel_runs.rs`.
 
 ## Completion
 
