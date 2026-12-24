@@ -517,7 +517,7 @@ async fn enqueue_completion_events(
         extensions: Extensions::new(),
     };
     fact.validate().map_err(|_| ConsumeError::InvalidArtifact)?;
-    let mut document_event = EventEnvelope {
+    let document_event = EventEnvelope {
         event_id: EventId::new_v7(),
         event_type: ContentDocumentExtracted::event_type(),
         occurred_at: WireTimestamp::now(),
@@ -530,27 +530,8 @@ async fn enqueue_completion_events(
         payload: serde_json::Map::new(),
         extensions: Extensions::new(),
     };
-    document_event.set_payload(&fact)?;
-    // The outbox publishes the stored JSON value, so the guard measures exactly those bytes.
-    let document_value = serde_json::to_value(&document_event)?;
-    let serialized_bytes = serde_json::to_vec(&document_value)?.len();
-    let ingested = serialized_bytes <= max_event_bytes;
-    if ingested {
-        enqueue_json(
-            transaction,
-            context,
-            "evt.content.document.extracted.v1",
-            document_event.event_id,
-            &document_value,
-        )
-        .await?;
-    } else {
-        tracing::warn!(
-            serialized_bytes,
-            max_event_bytes,
-            "the extracted document is too large to publish"
-        );
-    }
+    let ingested =
+        enqueue_document_fact(transaction, context, document_event, fact, max_event_bytes).await?;
 
     let event_id = EventId::new_v7();
     let mut report_event = EventEnvelope {
@@ -602,6 +583,56 @@ async fn enqueue_completion_events(
     report_event.set_payload(&report)?;
     enqueue_event(transaction, context, REPORT_SUBJECT, &report_event).await?;
     Ok(ingested)
+}
+
+/// Enqueues the document fact unless it is larger than `max_event_bytes`. Returns whether it did.
+async fn enqueue_document_fact(
+    transaction: &mut PgTransaction<'_>,
+    context: &CompletionContext,
+    mut envelope: EventEnvelope,
+    fact: ContentDocumentExtracted,
+    max_event_bytes: usize,
+) -> Result<bool, ConsumeError> {
+    // The payload is measured before a JSON tree of it exists. The tree takes many times the
+    // memory of the text, and a document that is too large needs none.
+    let mut serialized_bytes = serialized_len(&fact)?;
+    if serialized_bytes <= max_event_bytes {
+        envelope.set_payload(&fact)?;
+        drop(fact);
+        let event_id = envelope.event_id;
+        // The outbox publishes the stored JSON value, so the guard measures exactly those bytes.
+        let value = serde_json::to_value(envelope)?;
+        serialized_bytes = serialized_len(&value)?;
+        if serialized_bytes <= max_event_bytes {
+            let subject = "evt.content.document.extracted.v1";
+            enqueue_json(transaction, context, subject, event_id, &value).await?;
+            return Ok(true);
+        }
+    }
+    tracing::warn!(
+        serialized_bytes,
+        max_event_bytes,
+        "the extracted document is too large to publish"
+    );
+    Ok(false)
+}
+
+/// Length of the JSON text of `value`, without holding that text.
+fn serialized_len(value: &impl serde::Serialize) -> Result<usize, serde_json::Error> {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
 }
 
 async fn enqueue_event(

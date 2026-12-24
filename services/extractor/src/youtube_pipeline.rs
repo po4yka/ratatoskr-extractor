@@ -14,6 +14,7 @@ use extractor_youtube::{
 };
 use ratatoskr_document_contracts::DocumentAddress;
 
+use crate::memory::{MemoryBudget, RunMemory};
 use crate::pipeline::{ProcessError, completed_fetch, fetch_retryable, transport_charset};
 use crate::provider_continuation::fallback_to_generic_html;
 use crate::youtube_media::{ArchivalOutcome, MediaArchiver, YtDlpDownloader};
@@ -33,6 +34,7 @@ pub(crate) async fn complete_youtube(
     youtube: &YoutubeConfig,
     parser: &ParserConfig,
     retriever: &SafeFetcher,
+    memory: &RunMemory,
     run: &extractor_eventing::QueuedRun,
     identity: &(VideoIdentity, CanonicalWatchAddress),
 ) -> Result<(), ProcessError> {
@@ -42,6 +44,7 @@ pub(crate) async fn complete_youtube(
         youtube,
         parser,
         retriever,
+        memory,
         run,
         identity.1.as_str(),
         identity.0.as_str(),
@@ -76,6 +79,7 @@ pub async fn complete_youtube_for_test(
         youtube,
         parser,
         retriever,
+        &MemoryBudget::unlimited().for_run(),
         run,
         watch_address,
         &video_id,
@@ -96,6 +100,7 @@ async fn complete_youtube_flow(
     youtube: &YoutubeConfig,
     parser: &ParserConfig,
     retriever: &SafeFetcher,
+    memory: &RunMemory,
     run: &extractor_eventing::QueuedRun,
     watch_address: &str,
     video_id: &str,
@@ -119,6 +124,7 @@ async fn complete_youtube_flow(
             pool,
             store,
             retriever,
+            memory,
             run,
             "youtube_player_schema",
         )
@@ -133,7 +139,7 @@ async fn complete_youtube_flow(
             return Ok(());
         }
     };
-    let bytes = tokio::fs::read(source_path).await?;
+    let bytes = memory.read_text(&source_path).await?;
     // Adapter-fixed conversion budgets: long videos merge deterministically past the block cap.
     let limits = YoutubeLimits {
         max_page_bytes: parser.max_input_bytes,
@@ -173,6 +179,7 @@ async fn complete_youtube_flow(
                 pool,
                 store,
                 retriever,
+                memory,
                 run,
                 "youtube_player_schema",
             )
@@ -224,6 +231,7 @@ async fn complete_youtube_flow(
         Some(address) => std::borrow::Cow::Borrowed(address),
         None => std::borrow::Cow::Borrowed(track.base_url.as_str()),
     };
+    memory.release().await;
     let track_fetch = match retriever
         .fetch(FetchRequest::new(track_address.as_ref()))
         .await
@@ -252,7 +260,7 @@ async fn complete_youtube_flow(
             return Ok(());
         }
     };
-    let track_bytes = tokio::fs::read(track_path).await?;
+    let track_bytes = memory.read_text(&track_path).await?;
     let segments = match parse_timedtext(&track_bytes, &limits) {
         Ok(segments) => segments,
         Err(extractor_youtube::YoutubeError::ResourceLimit) => {
@@ -310,6 +318,7 @@ async fn complete_youtube_flow(
 
     // Archival never influences the terminal outcome; its result lands in the timing sidecar
     // diagnostics written after the run has gone terminal-succeeded.
+    memory.release().await;
     let archival = archive_media(pool, store, youtube, run, video_id, watch_address).await;
     write_timing_diagnostics(
         pool,

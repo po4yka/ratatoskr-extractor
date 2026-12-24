@@ -22,6 +22,9 @@ TimeoutStopSec=35s
 StandardOutput=append:/mnt/nvme/ratatoskr/logs/extractor.log
 StandardError=append:/mnt/nvme/ratatoskr/logs/extractor.log
 
+# glibc keeps freed memory in one arena per thread. With the default number of arenas, parallel
+# parses hold up to five times the memory that is in use; with two, less than twice.
+Environment=MALLOC_ARENA_MAX=2
 MemoryHigh=768M
 MemoryMax=1G
 CPUQuota=200%

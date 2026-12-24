@@ -159,10 +159,11 @@ pub fn from_html(
         return Err(DocumentIrError::ResourceLimit);
     }
     let source = decode_html(input.bytes, input.transport_charset);
-    let dom = HtmlDom::parse(&source);
-    if dom.node_count() > limits.max_dom_nodes {
+    if source.len() > limits.max_input_bytes {
         return Err(DocumentIrError::ResourceLimit);
     }
+    let dom =
+        HtmlDom::parse(&source, limits.max_dom_nodes).ok_or(DocumentIrError::ResourceLimit)?;
     let mut title = None;
     let mut language = None;
 
@@ -491,7 +492,8 @@ fn block_text_len(block: &DocumentBlock) -> usize {
 /// when nothing textual remains.
 #[must_use]
 pub fn plain_text_fragment(html: &str) -> Option<String> {
-    let dom = HtmlDom::parse(html);
+    // The adapter limits the provider payload that this fragment is a part of.
+    let dom = HtmlDom::parse(html, usize::MAX)?;
     let body = dom.elements().find(|element| element.name() == "body")?;
     let text = body
         .text()

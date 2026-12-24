@@ -381,6 +381,7 @@ async fn process_run(
         &config.render,
         &config.youtube,
         bus,
+        &extractor_service::MemoryBudget::unlimited(),
         run,
     )
     .await?;

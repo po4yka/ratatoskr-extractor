@@ -15,6 +15,11 @@ use extractor_core::YoutubeConfig;
 use extractor_persistence::reserve_media_archive;
 use extractor_persistence::unexpired_media_bytes;
 
+/// At most one archival of a process runs. The check for an existing archive comes before the
+/// download, so two runs of one video could both pass it; and the downloads share the memory limit
+/// of the service.
+static ARCHIVAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Why one archival attempt ended as it did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArchivalOutcome {
@@ -225,6 +230,7 @@ impl<'a, D: MediaDownloader> MediaArchiver<'a, D> {
         if !media.enabled {
             return Ok(ArchivalOutcome::Disabled);
         }
+        let _archival = ARCHIVAL.lock().await;
         if extractor_persistence::has_unexpired_media_for_video(self.pool, video_id)
             .await
             .map_err(infrastructure)?
