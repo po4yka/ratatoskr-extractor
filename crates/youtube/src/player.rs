@@ -67,8 +67,15 @@ struct VideoDetails {
 /// Tolerant view of the `captions` container.
 #[derive(Debug, Deserialize)]
 struct Captions {
-    #[serde(rename = "playerCaptionTracks", default)]
-    player_caption_tracks: Vec<TrackEntry>,
+    #[serde(rename = "playerCaptionsTracklistRenderer", default)]
+    tracklist: Option<Tracklist>,
+}
+
+/// Tolerant view of the renderer that lists the caption tracks.
+#[derive(Debug, Deserialize)]
+struct Tracklist {
+    #[serde(rename = "captionTracks", default)]
+    caption_tracks: Vec<TrackEntry>,
 }
 
 /// Tolerant view of one advertised caption track entry.
@@ -129,9 +136,10 @@ pub fn extract_player_response(
             .length_seconds
             .as_deref()
             .and_then(|seconds| seconds.parse::<u64>().ok()),
-        tracks: response.captions.map_or_else(Vec::new, |captions| {
-            advertised_tracks(captions.player_caption_tracks)
-        }),
+        tracks: response
+            .captions
+            .and_then(|captions| captions.tracklist)
+            .map_or_else(Vec::new, |list| advertised_tracks(list.caption_tracks)),
     })
 }
 
