@@ -2335,6 +2335,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2702,6 +2711,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratatoskr-extractor-feeds"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "quick-xml",
+ "ratatoskr-extractor-document-ir",
+ "ratatoskr-extractor-url-routing",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror",
+ "url",
+]
+
+[[package]]
 name = "ratatoskr-extractor-pdf"
 version = "0.1.0"
 dependencies = [
@@ -2782,6 +2806,7 @@ dependencies = [
  "ratatoskr-extractor-core",
  "ratatoskr-extractor-document-ir",
  "ratatoskr-extractor-eventing",
+ "ratatoskr-extractor-feeds",
  "ratatoskr-extractor-pdf",
  "ratatoskr-extractor-persistence",
  "ratatoskr-extractor-providers",
@@ -2794,7 +2819,9 @@ dependencies = [
  "ratatoskr-render-job",
  "ratatoskr-service-runtime",
  "secrecy",
+ "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sqlx",
  "thiserror",
  "tokio",

@@ -12,7 +12,7 @@ Tests: `tools/corpus/tests/golden.rs`, `tools/corpus/tests/bless.rs`.
 
 ## Fuzzing
 
-- Three targets start from committed seeds: `html_parser`, `pdf_extraction` and `url_classification`.
+- Four targets start from committed seeds: `feed_parser`, `html_parser`, `pdf_extraction` and `url_classification`.
 - CI runs each for 15 seconds with `tools/run-fuzz-smoke.sh` and fails on a sanitizer finding, a crash, a timeout or a saved crash artifact.
 
 ## Performance

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-targets=(html_parser pdf_extraction url_classification)
+targets=(feed_parser html_parser pdf_extraction url_classification)
 if [[ "$#" -eq 1 ]]; then
   case "$1" in
-    html_parser|pdf_extraction|url_classification) targets=("$1") ;;
+    feed_parser|html_parser|pdf_extraction|url_classification) targets=("$1") ;;
     *)
-      printf '%s\n' 'usage: tools/run-fuzz-smoke.sh [html_parser|pdf_extraction|url_classification]' >&2
+      printf '%s\n' 'usage: tools/run-fuzz-smoke.sh [feed_parser|html_parser|pdf_extraction|url_classification]' >&2
       exit 2
       ;;
   esac
 elif [[ "$#" -ne 0 ]]; then
-  printf '%s\n' 'usage: tools/run-fuzz-smoke.sh [html_parser|pdf_extraction|url_classification]' >&2
+  printf '%s\n' 'usage: tools/run-fuzz-smoke.sh [feed_parser|html_parser|pdf_extraction|url_classification]' >&2
   exit 2
 fi
 

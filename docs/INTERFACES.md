@@ -34,6 +34,10 @@ and the logs, never in the report.
 one. It stops only runs of the named operation that belong to the tenant of the command. See
 [Cancel](specs/event-pipeline.md#cancel).
 
+`POST /internal/feeds/read` on the loopback listener `api.bind` reads one feed for Platform and
+answers with its entries. It exists only when its service secret is set. See
+[Feed reader](specs/feed-reader.md).
+
 ## Outbound
 
 `evt.content.document.extracted.v1` carries `ContentDocumentExtracted`: the `document` inline, and
@@ -70,6 +74,8 @@ time out. The worker runs several captures at once, so `RenderBus` lets one requ
 
 - `SafeFetcher` (`crates/safe-fetch`): one safe HTTP transaction sequence with limits and conditional
   cache.
+- `extractor_feeds::parse` (`crates/feeds`): the bytes of one feed or web page into bounded entries or
+  the feeds that the page names; it never fetches.
 - Source adapters (`crates/providers`, `crates/youtube`, `crates/pdf`): provider-native or
   format-specific conversion (Hacker News, Reddit, YouTube transcripts, direct PDF).
 - Candidates and evaluator (`crates/document-ir`): candidates from one parsed document, and a

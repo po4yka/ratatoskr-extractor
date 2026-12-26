@@ -1,0 +1,1 @@
+<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://corpus.example/a/"><title type="html">A &lt;i&gt;b&lt;/i&gt;</title><link href="."/><entry><id>urn:x:1</id><title type="xhtml"><div>T</div></title><link rel="alternate" href="one"/><updated>2024-01-01T00:00:00Z</updated></entry></feed>

@@ -2,6 +2,7 @@
 
 //! Bounded parse-once HTML conversion into the shared Document IR contract.
 
+mod alternate;
 mod candidate;
 mod charset;
 mod convert;
@@ -20,7 +21,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::dom::Element;
 
-pub use crate::charset::{declared_charset, decode_html};
+pub use crate::alternate::{AlternateLink, AlternateLinks, alternate_links};
+pub use crate::charset::{declared_charset, decode_html, decode_xml};
 
 /// Reads of a node by the strategies allowed for each allowed node.
 const READS_PER_NODE: usize = 40;

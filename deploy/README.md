@@ -107,6 +107,14 @@ worker does not know fails the build. It sets no `BROWSER_PROVISION_TOPOLOGY`: E
 refuses to run until they exist. The `browser` profile of `compose.yaml` is for development against
 an unauthenticated broker only. A systemd unit for the worker is not provided yet.
 
+## Feed reader
+
+Platform reads feeds through `POST /internal/feeds/read` (`docs/specs/feed-reader.md`). The listener
+is off until `RATATOSKR__API__FEED_READER_SERVICE_SECRET` is set in `/etc/ratatoskr/extractor.conf`;
+Platform holds the same value. Make it with `openssl rand -hex 32` and keep it out of Git. The port is
+`RATATOSKR__API__BIND`, by default `127.0.0.1:8102`. Never publish it: whoever holds the secret can
+make the host send requests to public addresses.
+
 ## Outbox delivery and readiness
 
 A fact row is published, retried forever with backoff, or undeliverable (see "Outbox delivery" in

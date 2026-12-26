@@ -1,4 +1,8 @@
 RATATOSKR__ADMIN__BIND=127.0.0.1:9088
+# Loopback route that reads one feed for Platform. Without the secret, which Platform holds too, the
+# listener does not exist. At least 32 characters: openssl rand -hex 32.
+# RATATOSKR__API__BIND=127.0.0.1:8102
+# RATATOSKR__API__FEED_READER_SERVICE_SECRET=REPLACE_ME
 RATATOSKR__BLOBS__ROOT=/mnt/nvme/ratatoskr/blobs/ratatoskr-extractor
 # Read-only root of the Telegram service's blobs, for blob captures.
 RATATOSKR__BLOBS__TELEGRAM_ROOT=/mnt/nvme/ratatoskr/blobs/ratatoskr-telegram

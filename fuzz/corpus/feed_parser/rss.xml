@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>News &amp; notes</title><link>https://corpus.example/</link>
+<item><title><![CDATA[<b>One</b>]]></title><guid isPermaLink="false">1</guid><link>/one</link><pubDate>Mon, 01 Jan 2024 10:00:00 +0300</pubDate></item>
+<item><guid>https://corpus.example/two</guid><dc:date>2024-01-02T00:00:00Z</dc:date></item></channel></rss>
