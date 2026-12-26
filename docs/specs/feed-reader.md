@@ -19,6 +19,8 @@ A JSON object of at most 16 KiB with `url` and, from the last answer, `etag` and
 | 413 | `request_too_large` | The body is above 16 KiB |
 | 503 | `busy` | Four reads are in progress, a limit of `safe-fetch.md` is reached, or the process stops |
 
+A request with the right credential and an empty body is a probe: it answers 400 `invalid_request` like any other wrong body, but it is neither logged nor counted.
+
 ## Answer
 
 Every read that took place answers 200 with one `result`. A field without a value is absent.

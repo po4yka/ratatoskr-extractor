@@ -125,6 +125,8 @@ struct Failure {
 #[derive(Debug, Clone, Copy)]
 enum Refusal {
     Unauthorized,
+    /// An authorized caller sent no body. It asks only whether the route is there.
+    Probe,
     InvalidRequest,
     TooLarge,
     Busy,
@@ -134,7 +136,7 @@ impl Refusal {
     const fn parts(self) -> (StatusCode, &'static str) {
         match self {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
-            Self::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
+            Self::Probe | Self::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "request_too_large"),
             Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
         }
@@ -176,16 +178,20 @@ async fn read_feed(State(reader): State<FeedReader>, request: Request) -> Respon
     let started = Instant::now();
     let answer = reader.answer(request).await;
     let outcome = match &answer {
-        Ok(answer) => answer.outcome(),
-        Err(refusal) => refusal.parts().1,
+        Ok(answer) => Some(answer.outcome()),
+        Err(Refusal::Probe) => None,
+        Err(refusal) => Some(refusal.parts().1),
     };
-    metrics::counter!("ratatoskr_extractor_feed_reads_total", "outcome" => outcome).increment(1);
-    // No address: the feeds that a person follows are private.
-    tracing::info!(
-        outcome,
-        duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        "feed_read"
-    );
+    if let Some(outcome) = outcome {
+        metrics::counter!("ratatoskr_extractor_feed_reads_total", "outcome" => outcome)
+            .increment(1);
+        // No address: the feeds that a person follows are private.
+        tracing::info!(
+            outcome,
+            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "feed_read"
+        );
+    }
     match answer {
         Ok(answer) => json(StatusCode::OK, &answer),
         Err(refusal) => {
@@ -203,6 +209,9 @@ impl FeedReader {
         let body = axum::body::to_bytes(request.into_body(), MAX_REQUEST_BYTES)
             .await
             .map_err(|_| Refusal::TooLarge)?;
+        if body.is_empty() {
+            return Err(Refusal::Probe);
+        }
         let request: FeedRead =
             serde_json::from_slice(&body).map_err(|_| Refusal::InvalidRequest)?;
         for validator in [&request.etag, &request.last_modified]
