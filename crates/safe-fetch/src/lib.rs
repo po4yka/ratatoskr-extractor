@@ -5,8 +5,6 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use extractor_blob_store::{BlobStore, BlobStoreError};
@@ -15,14 +13,12 @@ use extractor_url_routing::{
     ResolutionError, RoutingPolicy, SystemDnsLookup, UrlError, ValidatingResolver, normalize,
     validate_address,
 };
-use futures_util::StreamExt as _;
 use ratatoskr_identifiers::BlobRef;
 use reqwest::redirect::Policy;
-use tokio::io::{AsyncRead, AsyncReadExt as _};
-use tokio_util::io::StreamReader;
 use url::Url;
 
-use crate::admission::Admission;
+use crate::admission::{Admission, AdmissionGuard};
+use crate::body::open_body;
 use crate::observations::record_success;
 use crate::retry::{
     delay as retry_delay, eligible as retry_eligible, retry_after_at, sleep_before_deadline,
@@ -33,8 +29,12 @@ use crate::retry::{
 mod test_support;
 
 mod admission;
+mod body;
 mod observations;
+mod read;
 mod retry;
+
+pub use read::{ReadBody, ReadOutcome, ReadRequest, Validators};
 
 /// One safe retrieval request.
 #[derive(Debug, Clone)]
@@ -246,24 +246,65 @@ impl SafeFetcher {
         Box::pin(self.fetch_inner(request, true))
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        clippy::excessive_nesting,
-        reason = "the bounded redirect and retry state machine is easier to audit in one sequence"
-    )]
     async fn fetch_inner(
         &self,
         request: FetchRequest,
         enforce_literal_policy: bool,
     ) -> Result<FetchResult, SafeFetchError> {
+        let prior = request.prior;
+        let validators = prior
+            .as_ref()
+            .map_or_else(Validators::default, |cache| Validators {
+                etag: cache.etag.clone(),
+                last_modified: cache.last_modified.clone(),
+            });
+        let Exchange {
+            response,
+            context,
+            deadline,
+            _admission,
+        } = self
+            .exchange(&request.url, &validators, enforce_literal_policy)
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            let cache = prior.as_ref().ok_or(SafeFetchError::CacheIntegrity)?;
+            return Box::pin(within_total_deadline(
+                deadline,
+                self.reuse_prior(response, context, cache),
+            ))
+            .await;
+        }
+        if !response.status().is_success() {
+            return Err(SafeFetchError::RemoteStatus {
+                status: response.status().as_u16(),
+            });
+        }
+        Box::pin(within_total_deadline(
+            deadline,
+            self.store_response(response, context),
+        ))
+        .await
+    }
+
+    /// Runs the redirects and retries up to the first answer that is neither.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::excessive_nesting,
+        reason = "the bounded redirect and retry state machine is easier to audit in one sequence"
+    )]
+    async fn exchange(
+        &self,
+        requested_url: &str,
+        validators: &Validators,
+        enforce_literal_policy: bool,
+    ) -> Result<Exchange, SafeFetchError> {
         let started = tokio::time::Instant::now();
         let deadline = started + Duration::from_millis(self.config.total_timeout_ms);
         let policy = RoutingPolicy {
             max_url_length: self.config.max_url_length,
             allowed_ports: self.config.allowed_ports.clone(),
         };
-        let mut normalized = normalize(&request.url, &policy)?;
-        let prior = request.prior;
+        let mut normalized = normalize(requested_url, &policy)?;
         let original_url = Url::parse(normalized.original()).map_err(UrlError::Invalid)?;
         let normalized_url = normalized.normalized().clone();
         let mut redirects = Vec::new();
@@ -303,15 +344,12 @@ impl SafeFetcher {
                     .client
                     .get(normalized.normalized().clone())
                     .header(reqwest::header::ACCEPT_ENCODING, "gzip, br, zstd");
-                if let Some(cache) = &prior {
-                    if let Some(etag) = valid_header_value(cache.etag.as_ref()) {
-                        request_builder =
-                            request_builder.header(reqwest::header::IF_NONE_MATCH, etag);
-                    }
-                    if let Some(last_modified) = valid_header_value(cache.last_modified.as_ref()) {
-                        request_builder = request_builder
-                            .header(reqwest::header::IF_MODIFIED_SINCE, last_modified);
-                    }
+                if let Some(etag) = valid_header_value(validators.etag.as_ref()) {
+                    request_builder = request_builder.header(reqwest::header::IF_NONE_MATCH, etag);
+                }
+                if let Some(last_modified) = valid_header_value(validators.last_modified.as_ref()) {
+                    request_builder =
+                        request_builder.header(reqwest::header::IF_MODIFIED_SINCE, last_modified);
                 }
                 let send = request_builder.send();
                 let first_byte_deadline = deadline.min(
@@ -376,198 +414,49 @@ impl SafeFetcher {
                 redirects.push(normalized.normalized().clone());
                 continue;
             }
-            let context = ResponseContext {
-                original_url,
-                normalized_url,
-                redirects,
-                attempts,
-                started,
-            };
-            if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-                let cache = prior.as_ref().ok_or(SafeFetchError::CacheIntegrity)?;
-                return Box::pin(within_total_deadline(
-                    deadline,
-                    self.reuse_prior(response, context, cache),
-                ))
-                .await;
-            }
-            if !response.status().is_success() {
-                return Err(SafeFetchError::RemoteStatus {
-                    status: response.status().as_u16(),
-                });
-            }
-            return Box::pin(within_total_deadline(
+            return Ok(Exchange {
+                response,
+                context: ResponseContext {
+                    original_url,
+                    normalized_url,
+                    redirects,
+                    attempts,
+                    started,
+                },
                 deadline,
-                self.store_response(response, context),
-            ))
-            .await;
+                _admission: admission,
+            });
         }
         Err(SafeFetchError::RedirectLimit)
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        clippy::excessive_nesting,
-        reason = "wire and decoded counters must stay adjacent to the stream they guard"
-    )]
     async fn store_response(
         &self,
         response: reqwest::Response,
         context: ResponseContext,
     ) -> Result<FetchResult, SafeFetchError> {
-        if response
-            .headers()
-            .get(reqwest::header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u64>().ok())
-            .is_some_and(|length| length > self.config.max_wire_bytes)
-        {
-            return Err(SafeFetchError::DeclaredBodyTooLarge);
-        }
         let status = response.status().as_u16();
         let final_url = response.url().clone();
         let declared_media_type = declared_media_type(response.headers());
         let declared_media_evidence =
             response_header(response.headers(), reqwest::header::CONTENT_TYPE);
-        let content_encoding = content_encoding(response.headers())?;
         let content_encoding_evidence =
             response_header(response.headers(), reqwest::header::CONTENT_ENCODING);
         let etag = response_header(response.headers(), reqwest::header::ETAG);
         let last_modified = response_header(response.headers(), reqwest::header::LAST_MODIFIED);
         let cache_control = response_header(response.headers(), reqwest::header::CACHE_CONTROL);
-        let wire_bytes = Arc::new(AtomicU64::new(0));
-        let observed_wire_bytes = Arc::clone(&wire_bytes);
-        let wire_limit_hit = Arc::new(AtomicBool::new(false));
-        let observed_wire_limit = Arc::clone(&wire_limit_hit);
-        let max_wire_bytes = self.config.max_wire_bytes;
-        let stream = response.bytes_stream().map(move |result| match result {
-            Ok(chunk) => {
-                let Ok(length) = u64::try_from(chunk.len()) else {
-                    return Err(std::io::Error::other("response chunk length overflow"));
-                };
-                // Ordering: this counter has no synchronization role; it is read after stream end.
-                let previous = observed_wire_bytes.fetch_add(length, Ordering::Relaxed);
-                if previous
-                    .checked_add(length)
-                    .is_none_or(|total| total > max_wire_bytes)
-                {
-                    // Ordering: the flag is read only after the stream returns its error.
-                    observed_wire_limit.store(true, Ordering::Relaxed);
-                    Err(std::io::Error::other("wire byte limit exceeded"))
-                } else {
-                    Ok(chunk)
-                }
-            }
-            Err(_) => Err(std::io::Error::other("response body stream failed")),
-        });
-        let reader = StreamReader::new(stream);
-        let mut reader = decoder(content_encoding, reader);
-        let decoded_limit_hit = Arc::new(AtomicBool::new(false));
-        let malformed_encoding = Arc::new(AtomicBool::new(false));
-        let idle_timeout_hit = Arc::new(AtomicBool::new(false));
-        let prefix_capacity = usize::try_from(self.config.max_decoded_bytes.min(511) + 1)
-            .map_err(|_| SafeFetchError::DecodedBodyTooLarge)?;
-        let mut prefix = vec![0_u8; prefix_capacity];
-        let first_read_result = read_decoded(
-            reader.as_mut(),
-            &mut prefix,
-            Duration::from_millis(self.config.read_idle_timeout_ms),
-        )
-        .await;
-        if wire_limit_hit.load(Ordering::Relaxed) {
-            return Err(SafeFetchError::WireBodyTooLarge);
-        }
-        let first_read = first_read_result.map_err(|kind| match kind {
-            ReadFailure::Idle => SafeFetchError::TimeoutReadIdle,
-            ReadFailure::Malformed => SafeFetchError::MalformedEncoding,
-        })?;
-        prefix.truncate(first_read);
-        let first_read_u64 =
-            u64::try_from(first_read).map_err(|_| SafeFetchError::DecodedBodyTooLarge)?;
-        if first_read_u64 > self.config.max_decoded_bytes {
-            return Err(SafeFetchError::DecodedBodyTooLarge);
-        }
-        let media_type = effective_media_type(&declared_media_type, &prefix);
-        let decoded_limit = self.config.max_decoded_bytes;
-        let idle_timeout = Duration::from_millis(self.config.read_idle_timeout_ms);
-        let observed_decoded_limit = Arc::clone(&decoded_limit_hit);
-        let observed_malformed = Arc::clone(&malformed_encoding);
-        let observed_idle = Arc::clone(&idle_timeout_hit);
-        let rest =
-            futures_util::stream::unfold((reader, first_read_u64), move |(mut reader, decoded)| {
-                let observed_decoded_limit = Arc::clone(&observed_decoded_limit);
-                let observed_malformed = Arc::clone(&observed_malformed);
-                let observed_idle = Arc::clone(&observed_idle);
-                async move {
-                    let mut buffer = vec![0_u8; 8_192];
-                    match read_decoded(reader.as_mut(), &mut buffer, idle_timeout).await {
-                        Ok(0) => None,
-                        Ok(read) => {
-                            let Ok(read_u64) = u64::try_from(read) else {
-                                observed_decoded_limit.store(true, Ordering::Relaxed);
-                                return Some((
-                                    Err(std::io::Error::other("decoded limit")),
-                                    (reader, decoded),
-                                ));
-                            };
-                            let Some(next) = decoded.checked_add(read_u64) else {
-                                observed_decoded_limit.store(true, Ordering::Relaxed);
-                                return Some((
-                                    Err(std::io::Error::other("decoded limit")),
-                                    (reader, decoded),
-                                ));
-                            };
-                            if next > decoded_limit {
-                                observed_decoded_limit.store(true, Ordering::Relaxed);
-                                return Some((
-                                    Err(std::io::Error::other("decoded limit")),
-                                    (reader, decoded),
-                                ));
-                            }
-                            buffer.truncate(read);
-                            Some((Ok(bytes::Bytes::from(buffer)), (reader, next)))
-                        }
-                        Err(ReadFailure::Idle) => {
-                            observed_idle.store(true, Ordering::Relaxed);
-                            Some((
-                                Err(std::io::Error::other("body idle timeout")),
-                                (reader, decoded),
-                            ))
-                        }
-                        Err(ReadFailure::Malformed) => {
-                            observed_malformed.store(true, Ordering::Relaxed);
-                            Some((
-                                Err(std::io::Error::other("malformed encoding")),
-                                (reader, decoded),
-                            ))
-                        }
-                    }
-                }
-            });
-        let decoded_stream =
-            futures_util::stream::once(async move { Ok(bytes::Bytes::from(prefix)) }).chain(rest);
-        let artifact = match self
+        let body = open_body(response, &self.config).await?;
+        let media_type = effective_media_type(&declared_media_type, &body.prefix);
+        let artifact = self
             .store
-            .store(&media_type, Box::pin(decoded_stream))
+            .store(&media_type, body.stream)
             .await
-        {
-            Ok(artifact) => artifact,
-            Err(_) if wire_limit_hit.load(Ordering::Relaxed) => {
-                return Err(SafeFetchError::WireBodyTooLarge);
-            }
-            Err(_) if decoded_limit_hit.load(Ordering::Relaxed) => {
-                return Err(SafeFetchError::DecodedBodyTooLarge);
-            }
-            Err(_) if malformed_encoding.load(Ordering::Relaxed) => {
-                return Err(SafeFetchError::MalformedEncoding);
-            }
-            Err(_) if idle_timeout_hit.load(Ordering::Relaxed) => {
-                return Err(SafeFetchError::TimeoutReadIdle);
-            }
-            Err(error) => return Err(SafeFetchError::Artifact(error)),
-        };
-        // Ordering: the body stream completed before this observation.
-        let wire_bytes = wire_bytes.load(Ordering::Relaxed);
+            .map_err(|error| {
+                body.faults
+                    .class()
+                    .unwrap_or(SafeFetchError::Artifact(error))
+            })?;
+        let wire_bytes = body.faults.wire_bytes();
         let total_duration = context.started.elapsed();
         record_success("fresh", total_duration, wire_bytes, artifact.length_bytes);
         Ok(FetchResult {
@@ -644,12 +533,13 @@ impl SafeFetcher {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Encoding {
-    Identity,
-    Gzip,
-    Brotli,
-    Zstd,
+/// The final answer of one retrieval, before its body is read.
+struct Exchange {
+    response: reqwest::Response,
+    context: ResponseContext,
+    deadline: tokio::time::Instant,
+    /// Holds the place under the concurrency limits until the body is read.
+    _admission: AdmissionGuard,
 }
 
 #[derive(Debug)]
@@ -659,28 +549,6 @@ struct ResponseContext {
     redirects: Vec<Url>,
     attempts: u32,
     started: tokio::time::Instant,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ReadFailure {
-    Idle,
-    Malformed,
-}
-
-fn content_encoding(headers: &reqwest::header::HeaderMap) -> Result<Encoding, SafeFetchError> {
-    match headers
-        .get(reqwest::header::CONTENT_ENCODING)
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        None | Some("" | "identity") => Ok(Encoding::Identity),
-        Some("gzip") => Ok(Encoding::Gzip),
-        Some("br") => Ok(Encoding::Brotli),
-        Some("zstd") => Ok(Encoding::Zstd),
-        Some(_) => Err(SafeFetchError::UnsupportedEncoding),
-    }
 }
 
 fn response_header(
@@ -697,32 +565,6 @@ fn valid_header_value(value: Option<&String>) -> Option<reqwest::header::HeaderV
     value
         .map(String::as_str)
         .and_then(|value| reqwest::header::HeaderValue::from_str(value).ok())
-}
-
-fn decoder<R>(encoding: Encoding, reader: R) -> std::pin::Pin<Box<dyn AsyncRead + Send>>
-where
-    R: tokio::io::AsyncBufRead + Send + 'static,
-{
-    match encoding {
-        Encoding::Identity => Box::pin(reader),
-        Encoding::Gzip => Box::pin(async_compression::tokio::bufread::GzipDecoder::new(reader)),
-        Encoding::Brotli => Box::pin(async_compression::tokio::bufread::BrotliDecoder::new(
-            reader,
-        )),
-        Encoding::Zstd => Box::pin(async_compression::tokio::bufread::ZstdDecoder::new(reader)),
-    }
-}
-
-async fn read_decoded(
-    mut reader: std::pin::Pin<&mut (dyn AsyncRead + Send)>,
-    buffer: &mut [u8],
-    idle_timeout: Duration,
-) -> Result<usize, ReadFailure> {
-    match tokio::time::timeout(idle_timeout, reader.read(buffer)).await {
-        Ok(Ok(read)) => Ok(read),
-        Ok(Err(_)) => Err(ReadFailure::Malformed),
-        Err(_) => Err(ReadFailure::Idle),
-    }
 }
 
 fn effective_media_type(declared: &str, prefix: &[u8]) -> String {
