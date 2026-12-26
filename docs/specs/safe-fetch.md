@@ -1,6 +1,6 @@
 # Safe fetch
 
-The one bounded path that retrieves a URL and stores its bytes under an extractor-owned content address.
+The one bounded path that retrieves a URL and stores its bytes under an extractor-owned content address. A second operation, `read`, returns a small body in memory and stores nothing; only the [feed reader](feed-reader.md) uses it.
 
 ## Time budget
 
@@ -50,6 +50,7 @@ The one bounded path that retrieves a URL and stores its bytes under an extracto
 - The result records the original, normalized and final URL, the redirects, the status, the declared and effective media type, the content encoding, `ETag`, `Last-Modified`, `Cache-Control`, wire and decoded byte counts, the digest, the attempts, the duration and the cache outcome (`fresh` or `revalidated`).
 - Cookies, authorization values and authentication challenges are never recorded. The recorded URLs keep their query; telemetry never gets them.
 - A `304 Not Modified` counts only when the caller gave a prior `BlobRef` and the stored bytes still match its digest and length. Otherwise the fetch fails with a cache-integrity error. The pipeline sends no validators today.
+- `read` sends the validators that its caller gives and keeps no bytes, so its `304` means only that they are current. A `304` to a read without validators is a cache-integrity error.
 
 ## Artifacts
 
@@ -58,4 +59,4 @@ The one bounded path that retrieves a URL and stores its bytes under an extracto
 - Stored bytes never change. A digest path that holds different bytes is an error.
 - A cancellation, timeout, stream error, limit or storage failure leaves no committed file and returns no `BlobRef`, and removes the staging file. Only a crash can leave one, until the next start. It has a name the service chose, so it can be removed without reading a name from the source.
 
-Tests: `crates/safe-fetch/src/tests.rs`, `crates/blob-store/tests/store.rs`, `crates/blob-store/tests/verify.rs`, `crates/blob-store/tests/ownership.rs`.
+Tests: `crates/safe-fetch/src/tests.rs`, `crates/safe-fetch/src/read/tests.rs`, `crates/blob-store/tests/store.rs`, `crates/blob-store/tests/verify.rs`, `crates/blob-store/tests/ownership.rs`.

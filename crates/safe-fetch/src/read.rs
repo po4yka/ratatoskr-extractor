@@ -1,6 +1,7 @@
 //! Retrieval of a small body into memory, for a caller that keeps no artifact.
 
 use bytes::{Bytes, BytesMut};
+use extractor_url_routing::normalize;
 use futures_util::StreamExt as _;
 use url::Url;
 
@@ -70,6 +71,13 @@ impl SafeFetcher {
         fetcher.config.max_wire_bytes = fetcher.config.max_wire_bytes.min(max_bytes);
         fetcher.config.max_decoded_bytes = fetcher.config.max_decoded_bytes.min(max_bytes);
         fetcher
+    }
+
+    /// Whether the syntax, the scheme, the credentials or the port of `url` keep it from any request.
+    /// The errors of a retrieval do not say if the URL of the request or a redirect was refused.
+    #[must_use]
+    pub fn refuses_url(&self, url: &str) -> bool {
+        normalize(url, &self.routing_policy()).is_err()
     }
 
     /// Fetches one untrusted URL into memory and stores nothing.

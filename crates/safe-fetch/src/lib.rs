@@ -246,6 +246,13 @@ impl SafeFetcher {
         Box::pin(self.fetch_inner(request, true))
     }
 
+    fn routing_policy(&self) -> RoutingPolicy {
+        RoutingPolicy {
+            max_url_length: self.config.max_url_length,
+            allowed_ports: self.config.allowed_ports.clone(),
+        }
+    }
+
     async fn fetch_inner(
         &self,
         request: FetchRequest,
@@ -300,10 +307,7 @@ impl SafeFetcher {
     ) -> Result<Exchange, SafeFetchError> {
         let started = tokio::time::Instant::now();
         let deadline = started + Duration::from_millis(self.config.total_timeout_ms);
-        let policy = RoutingPolicy {
-            max_url_length: self.config.max_url_length,
-            allowed_ports: self.config.allowed_ports.clone(),
-        };
+        let policy = self.routing_policy();
         let mut normalized = normalize(requested_url, &policy)?;
         let original_url = Url::parse(normalized.original()).map_err(UrlError::Invalid)?;
         let normalized_url = normalized.normalized().clone();
