@@ -136,6 +136,10 @@ pub fn init(config: &TelemetryConfig) -> Result<TelemetryGuard, TelemetryError> 
         "ratatoskr_extractor_commands_total",
         "Capture command outcomes"
     );
+    metrics::describe_counter!(
+        "ratatoskr_extractor_feed_reads_total",
+        "Reads of a feed by outcome"
+    );
     metrics::describe_counter!("ratatoskr_extractor_runs_total", "Extraction run outcomes");
     metrics::describe_histogram!(
         "ratatoskr_extractor_parse_duration_seconds",

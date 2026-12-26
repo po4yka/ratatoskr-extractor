@@ -8,7 +8,8 @@ parse-once HTML candidates, deterministic quality selection, Document IR, Postgr
 inbox/outbox integration, direct PDF extraction, the Hacker News and Reddit provider adapters with
 link-post resolution, the YouTube transcript adapter with gated media archival, PDF captures from the
 Telegram and Platform blob stores, the isolated browser worker whose escalation runs through one gated policy
-(`render.enabled`, `render.allowed_hosts`, `render.max_escalations_per_day`), and the offline golden
+(`render.enabled`, `render.allowed_hosts`, `render.max_escalations_per_day`), the internal route
+that reads one feed, and the offline golden
 corpus/fuzzing/performance evidence.
 PDFs without a text layer degrade explicitly; OCR stays out of scope. Delegated platform routes
 remain unimplemented: a GitHub, X, Instagram or Threads URL is classified, then fetched as a generic
@@ -58,7 +59,7 @@ job checks that fuzz/Cargo.toml's pinned revision matches the root workspace's, 
 `cargo check --locked` against fuzz/ on the pinned stable toolchain, so a dependency-graph or type
 error surfaces in seconds rather than after the nightly toolchain and cargo-fuzz build below. The
 job then uses `nightly-2026-12-20` and `cargo-fuzz 0.13.2` to run the committed seed corpus for
-HTML, PDF, and URL classification targets for 15 seconds each. For a local smoke run:
+feed, HTML, PDF, and URL classification targets for 15 seconds each. For a local smoke run:
 
 ```bash
 tools/run-fuzz-smoke.sh

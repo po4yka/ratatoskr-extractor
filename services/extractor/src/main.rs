@@ -14,7 +14,7 @@ use extractor_persistence::{Database, PersistenceError};
 use extractor_safe_fetch::SafeFetcher;
 use extractor_service::{
     AdmissionController, MemoryBudget, PeerBlobs, ProcessError, RuntimeHealth, ShutdownCoordinator,
-    Worker, admin_router, outbox_metrics,
+    Worker, admin_router, feed_reader_router, outbox_metrics,
 };
 use ratatoskr_service_runtime::{Readiness, Supervisor, connect_when_up};
 use secrecy::ExposeSecret as _;
@@ -85,6 +85,14 @@ async fn run_initialized(
     .await?;
     database.apply_schema().await?;
     let listener = tokio::net::TcpListener::bind(config.admin.bind).await?;
+    // Bound before the start is reported, so that a taken port is a failed start.
+    let feeds = match &config.api.feed_reader_service_secret {
+        Some(secret) => Some((
+            tokio::net::TcpListener::bind(config.api.bind).await?,
+            secret.clone(),
+        )),
+        None => None,
+    };
     let readiness = Readiness::new();
     let health = RuntimeHealth::new(readiness.clone());
     let admission = AdmissionController::new();
@@ -96,13 +104,10 @@ async fn run_initialized(
         async move { metrics.render() + &outbox_metrics(&pool).await }
     });
     let server_cancel = CancellationToken::new();
-    let mut server = tokio::spawn({
-        let cancellation = server_cancel.child_token();
-        async move {
-            axum::serve(listener, router)
-                .with_graceful_shutdown(cancellation.cancelled_owned())
-                .await
-        }
+    let mut server = serve(listener, router, &server_cancel);
+    let feeds = feeds.map(|(listener, secret)| {
+        let router = feed_reader_router(&fetcher, admission.clone(), secret);
+        serve(listener, router, &server_cancel)
     });
     let mut tasks = Supervisor::new(readiness.clone(), CancellationToken::new());
     let worker = |bus: RenderBus| Worker {
@@ -128,9 +133,26 @@ async fn run_initialized(
     if !server.is_finished() {
         server.await??;
     }
+    if let Some(feeds) = feeds {
+        feeds.await??;
+    }
     database.close().await;
     ended?;
     Ok(drained?)
+}
+
+/// Serves `router` until `stop`, and then until the open requests end.
+fn serve(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    stop: &CancellationToken,
+) -> tokio::task::JoinHandle<std::io::Result<()>> {
+    let stop = stop.child_token();
+    tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(stop.cancelled_owned())
+            .await
+    })
 }
 
 /// Connects the bus, starts the background tasks and then waits for ever.

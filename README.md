@@ -48,6 +48,7 @@ crates/url-routing   URL identity, source classification, and SSRF-safe DNS
 crates/blob-store    extractor-owned content-addressed artifacts and BlobRef verification
 crates/safe-fetch    pooled HTTP, redirects, limits, decoding, cache validation, and retry
 crates/document-ir   bounded HTML5 parse-once candidates, quality selection, and shared Document IR
+crates/feeds         bounded parsing of RSS, Atom, and JSON feeds
 crates/pdf           bounded direct PDF text extraction into the shared Document IR
 crates/providers     Hacker News and Reddit conversion into the shared Document IR
 crates/youtube       bounded YouTube transcript conversion and identity
@@ -59,7 +60,7 @@ services/extractor   command consumer, fetch/parse worker, publisher, gated medi
                      and joined shutdown
 services/browser-worker  isolated Chromium rendering for escalated jobs
 tools/corpus         golden corpus and performance report
-fuzz                 separate Cargo workspace with the HTML, PDF, and URL fuzz targets
+fuzz                 separate Cargo workspace with the feed, HTML, PDF, and URL fuzz targets
 deploy               systemd unit, environment examples, and the database and bus grants
 ```
 

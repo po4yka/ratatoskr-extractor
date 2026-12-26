@@ -5,6 +5,7 @@ members = [
     "crates/core",
     "crates/document-ir",
     "crates/eventing",
+    "crates/feeds",
     "crates/pdf",
     "crates/persistence",
     "crates/providers",
@@ -31,6 +32,7 @@ ratatoskr-extractor-blob-store = { version = "0.1.0", path = "crates/blob-store"
 ratatoskr-extractor-core = { version = "0.1.0", path = "crates/core" }
 ratatoskr-extractor-document-ir = { version = "0.1.0", path = "crates/document-ir" }
 ratatoskr-extractor-eventing = { version = "0.1.0", path = "crates/eventing" }
+ratatoskr-extractor-feeds = { version = "0.1.0", path = "crates/feeds" }
 ratatoskr-extractor-pdf = { version = "0.1.0", path = "crates/pdf" }
 ratatoskr-extractor-persistence = { version = "0.1.0", path = "crates/persistence" }
 ratatoskr-extractor-providers = { version = "0.1.0", path = "crates/providers" }
@@ -75,6 +77,7 @@ opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio", "trace"] }
 # conversions that this workspace does not use, and an implicit rayon thread pool.
 lopdf = { version = "0.42.0", default-features = false }
 pdf-extract = "0.12.1"
+quick-xml = { version = "0.43.0", features = ["escape-html"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
