@@ -81,3 +81,51 @@ async fn every_resolution_is_revalidated() -> Result<(), Box<dyn std::error::Err
     assert_eq!(calls.load(Ordering::Acquire), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_name_with_both_kinds_of_address_gives_the_ipv4_one()
+-> Result<(), Box<dyn std::error::Error>> {
+    let lookup = QueueLookup::new([Ok(vec![
+        "[2606:4700:4700::1111]:0".parse()?,
+        "93.184.216.34:0".parse()?,
+    ])]);
+
+    assert_eq!(
+        ValidatingResolver::new(lookup)
+            .resolve_host("example.test")
+            .await?,
+        ["93.184.216.34:0".parse()?]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_name_with_only_ipv6_addresses_is_denied() -> Result<(), Box<dyn std::error::Error>> {
+    let lookup = QueueLookup::new([Ok(vec!["[2606:4700:4700::1111]:0".parse()?])]);
+
+    assert_eq!(
+        ValidatingResolver::new(lookup)
+            .resolve_host("example.test")
+            .await,
+        Err(ResolutionError::Policy {
+            class: AddressBlockClass::Ipv6
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_private_ipv6_address_still_denies_the_whole_answer()
+-> Result<(), Box<dyn std::error::Error>> {
+    let lookup = QueueLookup::new([Ok(vec!["93.184.216.34:0".parse()?, "[fd00::1]:0".parse()?])]);
+
+    assert_eq!(
+        ValidatingResolver::new(lookup)
+            .resolve_host("example.test")
+            .await,
+        Err(ResolutionError::Policy {
+            class: AddressBlockClass::Private
+        })
+    );
+    Ok(())
+}

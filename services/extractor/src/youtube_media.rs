@@ -125,7 +125,8 @@ impl MediaDownloader for YtDlpDownloader {
         );
         let mut command = tokio::process::Command::new(&self.binary_path);
         command
-            .args(["--no-playlist", "--no-part", "-f", format.as_str(), "-o"])
+            .args(["--no-playlist", "--no-part", "--force-ipv4"])
+            .args(["-f", format.as_str(), "-o"])
             .arg(&output)
             .arg(video_url)
             .current_dir(working_dir)

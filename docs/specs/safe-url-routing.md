@@ -39,7 +39,9 @@ Tests: `crates/url-routing/tests/classification.rs`.
 
 - Denied classes: unspecified, loopback, private, shared, link-local, documentation, benchmarking, multicast, reserved, and cloud metadata (`169.254.169.254`, `169.254.170.2`, `fd00:ec2::254`).
 - An IPv4-mapped IPv6 address is judged as its IPv4 address. IPv6 transition, NAT64 and site-local ranges, and everything outside global unicast, are reserved.
-- The policy covers every address of an answer. One prohibited address denies the whole answer, and no address from it is used.
+- Only IPv4 addresses are connected to. A computer of the local network can have a global IPv6 address, and nothing tells it from the internet. So a global IPv6 address is denied as class `ipv6`, also as a literal in a URL.
+- A name with addresses of both kinds is reached at its IPv4 addresses. A name with only IPv6 addresses is a policy denial: such a site cannot be captured, read as a feed or rendered.
+- The policy covers every address of an answer. One prohibited address of another class than `ipv6` denies the whole answer, and no address from it is used.
 - The policy runs again at every resolution, after a redirect too. An earlier safe answer never authorizes a later prohibited one.
 - A failed or empty DNS answer is a DNS failure. An answer that the policy refuses is a policy denial. The denial names only the class, never the address.
 

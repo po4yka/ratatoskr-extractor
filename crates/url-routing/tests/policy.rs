@@ -36,6 +36,8 @@ fn every_non_global_address_class_is_denied() -> Result<(), Box<dyn std::error::
         ("2001:2::1".parse()?, AddressBlockClass::Benchmarking),
         ("64:ff9b::7f00:1".parse()?, AddressBlockClass::Reserved),
         ("::ffff:127.0.0.1".parse()?, AddressBlockClass::Loopback),
+        ("::ffff:8.8.8.8".parse()?, AddressBlockClass::Ipv6),
+        ("2606:4700:4700::1111".parse()?, AddressBlockClass::Ipv6),
     ];
 
     for (address, class) in denied {
@@ -46,11 +48,7 @@ fn every_non_global_address_class_is_denied() -> Result<(), Box<dyn std::error::
             assert!(!error.to_string().contains(&address.to_string()));
         }
     }
-    for public in [
-        "1.1.1.1".parse()?,
-        "8.8.8.8".parse()?,
-        "2606:4700:4700::1111".parse()?,
-    ] {
+    for public in ["1.1.1.1".parse()?, "8.8.8.8".parse()?] {
         assert!(
             validate_address(public).is_ok(),
             "blocked public control {public}"

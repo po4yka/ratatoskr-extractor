@@ -37,7 +37,7 @@ The caller plans its next read with these fields:
 | `class` | Meaning | The next try can help |
 |---|---|---|
 | `url_invalid` | The address is not one that may be fetched | no |
-| `address_denied` | The address, or that of a redirect, is not public | no |
+| `address_denied` | The address, or that of a redirect, is not public or has only IPv6 | no |
 | `not_a_feed` | The document is no feed and names none | no |
 | `unsafe_document` | The document declares entities or nests deeper than 256 elements | no |
 | `too_large` | The body is above 8 MiB, on the wire or decoded | no |

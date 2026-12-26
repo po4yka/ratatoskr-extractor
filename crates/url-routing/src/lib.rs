@@ -75,6 +75,8 @@ pub enum AddressBlockClass {
     Reserved,
     /// The address targets a cloud metadata endpoint.
     Metadata,
+    /// The address is a global IPv6 one, which a computer of the local network can have too.
+    Ipv6,
 }
 
 /// A destination address was rejected before transport use.
@@ -179,11 +181,12 @@ where
         }
     }
 
-    /// Resolves a host into a complete answer set.
+    /// Resolves a host into the IPv4 addresses of its answer.
     ///
     /// # Errors
     ///
-    /// Returns [`ResolutionError`] for DNS failure or an empty answer.
+    /// Returns [`ResolutionError`] for DNS failure, an empty answer, an answer with a prohibited
+    /// address, or one with only IPv6 addresses.
     pub async fn resolve_host(&self, host: &str) -> Result<Vec<SocketAddr>, ResolutionError> {
         let addresses = self
             .lookup
@@ -193,12 +196,21 @@ where
         if addresses.is_empty() {
             Err(ResolutionError::Empty)
         } else {
-            for address in &addresses {
-                if let Err(error) = validate_address(address.ip()) {
-                    return Err(ResolutionError::Policy { class: error.class });
+            let mut allowed = Vec::with_capacity(addresses.len());
+            for address in addresses {
+                match validate_address(address.ip()) {
+                    Ok(()) => allowed.push(address),
+                    // The IPv4 addresses of the same name are used in its place.
+                    Err(error) if error.class == AddressBlockClass::Ipv6 => {}
+                    Err(error) => return Err(ResolutionError::Policy { class: error.class }),
                 }
             }
-            Ok(addresses)
+            if allowed.is_empty() {
+                return Err(ResolutionError::Policy {
+                    class: AddressBlockClass::Ipv6,
+                });
+            }
+            Ok(allowed)
         }
     }
 }
@@ -327,7 +339,7 @@ pub fn classify(url: &NormalizedUrl) -> SourceRoute {
     }
 }
 
-/// Refuses non-global addresses without retaining their text in the error.
+/// Refuses everything but global IPv4 addresses without retaining their text in the error.
 ///
 /// # Errors
 ///
@@ -335,7 +347,7 @@ pub fn classify(url: &NormalizedUrl) -> SourceRoute {
 pub fn validate_address(address: IpAddr) -> Result<(), AddressPolicyError> {
     let class = match address {
         IpAddr::V4(address) => blocked_ipv4(address),
-        IpAddr::V6(address) => blocked_ipv6(address),
+        IpAddr::V6(address) => blocked_ipv6(address).or(Some(AddressBlockClass::Ipv6)),
     };
     match class {
         Some(class) => Err(AddressPolicyError { class }),
