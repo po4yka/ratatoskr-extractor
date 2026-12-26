@@ -1,34 +1,44 @@
 //! Chromium-backed render execution with isolation, interception, and budgets.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use chromiumoxide::Page;
 use chromiumoxide::browser::Browser;
-use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
-use chromiumoxide::cdp::browser_protocol::fetch::{
-    ContinueRequestParams, EnableParams, EventRequestPaused, FailRequestParams, RequestPattern,
+use chromiumoxide::cdp::browser_protocol::browser::{
+    BrowserContextId, EventDownloadWillBegin, SetDownloadBehaviorBehavior,
+    SetDownloadBehaviorParams,
 };
-use chromiumoxide::cdp::browser_protocol::network::{ErrorReason, EventResponseReceived};
+use chromiumoxide::cdp::browser_protocol::fetch::{
+    EnableParams, EventRequestPaused, FailRequestParams, RequestPattern, RequestStage,
+};
+use chromiumoxide::cdp::browser_protocol::network::{
+    ErrorReason, EventResponseReceived, ResourceType,
+};
+use chromiumoxide::cdp::browser_protocol::page::GetFrameTreeParams;
 use chromiumoxide::cdp::browser_protocol::target::{
     CreateBrowserContextParams, CreateTargetParams, DisposeBrowserContextParams,
 };
-use chromiumoxide::{BrowserConfig, Page};
-use extractor_url_routing::{
-    RoutingPolicy, SystemDnsLookup, ValidatingResolver, normalize, validate_address,
-};
+use extractor_url_routing::{RoutingPolicy, SystemDnsLookup, normalize};
 use futures_util::StreamExt as _;
 use render_job::{NetworkEvidence, RedirectHop, RenderCommand, RenderFailureClass};
+use tokio_util::sync::CancellationToken;
 
+use crate::chromium::Chromium;
+use crate::egress::{EgressProxy, Job};
 use crate::{RenderOutcome, WorkerError};
+
+/// Time for Chromium to open or to close the context of a job. A healthy one needs milliseconds.
+const CONTEXT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Navigation policy for the worker: shared SSRF rules plus a test-only loopback escape.
 #[derive(Debug, Clone)]
 pub struct NavigationPolicy {
     /// URL and port rules applied to every navigation hop.
     pub routing: RoutingPolicy,
-    /// Permit `localhost`/loopback targets; integration tests only.
-    pub allow_loopback: bool,
+    /// Ports of `127.0.0.1` and `localhost` that may be reached; integration tests only.
+    pub loopback_ports: Vec<u16>,
 }
 
 impl Default for NavigationPolicy {
@@ -38,7 +48,7 @@ impl Default for NavigationPolicy {
                 max_url_length: 8_192,
                 allowed_ports: vec![80, 443],
             },
-            allow_loopback: false,
+            loopback_ports: Vec::new(),
         }
     }
 }
@@ -46,8 +56,10 @@ impl Default for NavigationPolicy {
 /// Renders pages through a shared Chromium process, one isolated context per job.
 #[derive(Debug)]
 pub struct ChromiumExecutor {
-    browser: tokio::sync::Mutex<Browser>,
-    policy: NavigationPolicy,
+    browser: tokio::sync::Mutex<(Browser, Chromium)>,
+    proxy: EgressProxy,
+    routing: RoutingPolicy,
+    lost: CancellationToken,
 }
 
 /// Why the executor could not start or complete a rendering.
@@ -84,13 +96,6 @@ impl From<ExecutorError> for WorkerError {
     }
 }
 
-fn infrastructure<E>(error: E) -> WorkerError
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    WorkerError::Infrastructure(Box::new(error))
-}
-
 impl ChromiumExecutor {
     /// Launches one shared headless Chromium process under the production navigation policy.
     ///
@@ -112,112 +117,104 @@ impl ChromiumExecutor {
         chrome_bin: Option<String>,
         policy: NavigationPolicy,
     ) -> Result<Self, ExecutorError> {
-        let data_dir = std::env::temp_dir().join(format!(
-            "ratatoskr-browser-{}",
-            uuid::Uuid::now_v7().simple()
-        ));
-        std::fs::create_dir_all(&data_dir)
+        let routing = policy.routing.clone();
+        let proxy = EgressProxy::start(policy, Arc::new(SystemDnsLookup))
+            .await
             .map_err(|error| ExecutorError::InvalidLaunchConfig(error.to_string()))?;
-        let mut builder = BrowserConfig::builder()
-            .user_data_dir(&data_dir)
-            .arg("--no-proxy-server")
-            .arg("--no-first-run")
-            .arg("--disable-gpu");
-        if let Some(binary) = chrome_bin {
-            builder = builder.chrome_executable(binary);
-        }
-        let config = builder
-            .build()
-            .map_err(ExecutorError::InvalidLaunchConfig)?;
-        let (browser, mut handler) = Browser::launch(config).await?;
+        let (process, address) = Chromium::start(chrome_bin.as_deref(), &proxy.dead_end()).await?;
+        let (browser, mut handler) = Browser::connect(address).await?;
+        let lost = CancellationToken::new();
+        let ended = lost.clone();
         tokio::spawn(async move {
             // Drives the CDP connection; dropping it would stall every command.
             while handler.next().await.is_some() {}
+            ended.cancel();
         });
         Ok(Self {
-            browser: tokio::sync::Mutex::new(browser),
-            policy,
+            browser: tokio::sync::Mutex::new((browser, process)),
+            proxy,
+            routing,
+            lost,
         })
     }
 
     /// Renders one command target inside a fresh isolated browser context.
     ///
+    /// However the job ends, nothing of it goes on: its connections are closed, and its context is
+    /// disposed. When Chromium does not confirm that, the process is ended.
+    ///
     /// # Errors
     ///
     /// Returns [`ExecutorError`] when the browser fails or a budget is exceeded.
     pub async fn render(&self, command: &RenderCommand) -> Result<RenderOutcome, ExecutorError> {
+        if normalize(&command.url, &self.routing).is_err() {
+            return Err(ExecutorError::PolicyBlocked);
+        }
+        let mut guard = self.browser.lock().await;
+        let (browser, process) = &mut *guard;
+        let unavailable = ExecutorError::Budget(RenderFailureClass::BrowserUnavailable);
+        let created = tokio::time::timeout(
+            CONTEXT_TIMEOUT,
+            browser.execute(
+                CreateBrowserContextParams::builder()
+                    .proxy_server(self.proxy.address())
+                    // Addresses of loopback go to the proxy too.
+                    .proxy_bypass_list("<-loopback>")
+                    .build(),
+            ),
+        )
+        .await;
+        let Ok(Ok(created)) = created else {
+            self.lost.cancel();
+            process.kill();
+            return Err(unavailable);
+        };
+        let context = created.result.browser_context_id;
+
+        let job = self.proxy.begin_job();
         let total = Duration::from_millis(command.budgets.total_timeout_ms);
-        let mut browser = self.browser.lock().await;
-        let outcome = tokio::time::timeout(total, render_once(&mut browser, command, &self.policy))
-            .await
-            .map_err(|_| ExecutorError::Budget(RenderFailureClass::TotalTimeout))??;
-        Ok(outcome)
+        let outcome =
+            tokio::time::timeout(total, render_in_context(browser, command, &context, &job))
+                .await
+                .unwrap_or(Err(ExecutorError::Budget(RenderFailureClass::TotalTimeout)));
+        let (violated, overspent) = (job.violated(), job.overspent());
+        drop(job);
+        let disposed = tokio::time::timeout(
+            CONTEXT_TIMEOUT,
+            browser.execute(DisposeBrowserContextParams::new(context)),
+        )
+        .await;
+        if !matches!(disposed, Ok(Ok(_))) {
+            tracing::warn!("Chromium did not close the context of a job; ending the process");
+            self.lost.cancel();
+            process.kill();
+        }
+        if violated {
+            Err(ExecutorError::PolicyBlocked)
+        } else if overspent {
+            Err(ExecutorError::Budget(RenderFailureClass::SizeLimit))
+        } else {
+            outcome
+        }
     }
-}
-
-/// Revalidates one navigation destination against the shared SSRF policy.
-///
-/// Returns `false` when the policy forbids the hop.
-async fn navigation_allowed(url: &str, policy: &NavigationPolicy) -> bool {
-    let Ok(normalized) = normalize(url, &policy.routing) else {
-        return false;
-    };
-    let Some(host) = normalized.normalized().host_str().map(str::to_owned) else {
-        return false;
-    };
-    if policy.allow_loopback && matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
-        return true;
-    }
-    let resolver = ValidatingResolver::new(SystemDnsLookup);
-    match resolver.resolve_host(&host).await {
-        Ok(addresses) => addresses
-            .iter()
-            .all(|address| validate_address(address.ip()).is_ok()),
-        Err(_) => false,
-    }
-}
-
-async fn render_once(
-    browser: &mut Browser,
-    command: &RenderCommand,
-    policy: &NavigationPolicy,
-) -> Result<RenderOutcome, ExecutorError> {
-    if !navigation_allowed(&command.url, policy).await {
-        return Err(ExecutorError::PolicyBlocked);
-    }
-    let context_id = browser
-        .execute(CreateBrowserContextParams::builder().build())
-        .await?
-        .result
-        .browser_context_id;
-    // Disposing the context destroys every page inside it however the job ended.
-    let result = render_in_context(browser, command, policy, context_id.clone()).await;
-    browser
-        .execute(DisposeBrowserContextParams::new(context_id))
-        .await
-        .ok();
-    result
 }
 
 async fn render_in_context(
-    browser: &mut Browser,
+    browser: &Browser,
     command: &RenderCommand,
-    policy: &NavigationPolicy,
-    context_id: BrowserContextId,
+    context: &BrowserContextId,
+    job: &Job,
 ) -> Result<RenderOutcome, ExecutorError> {
-    // The page is created blank: the single navigation below is the only load of the job, so
-    // the command URL is fetched exactly once and every request passes through interception.
+    let blocked = Arc::new(AtomicU64::new(0));
+    deny_downloads(browser, context, &blocked).await?;
+    // The page is created blank: the single navigation below is the only load of the job.
     let target = CreateTargetParams::builder()
         .url("about:blank")
-        .browser_context_id(context_id)
+        .browser_context_id(context.clone())
         .build()
         .map_err(ExecutorError::InvalidLaunchConfig)?;
     let page = browser.new_page(target).await?;
-    // Interception is installed before the single navigation so every request of the job is
-    // subject to policy validation and heavy-resource denial.
-    let (blocked, policy_violated) = install_interception(&page, policy.clone())
-        .await
-        .map_err(|error| ExecutorError::InvalidLaunchConfig(error.to_string()))?;
+    deny_heavy_resources(&page, &blocked).await?;
     let hops_log: Arc<std::sync::Mutex<Vec<RedirectHop>>> = Arc::default();
     if let Ok(mut responses) = page.event_listener::<EventResponseReceived>().await {
         let hops_task = Arc::clone(&hops_log);
@@ -243,8 +240,8 @@ async fn render_in_context(
     .await
     .map_err(|_| ExecutorError::Budget(RenderFailureClass::NavigationTimeout))?;
 
-    if policy_violated.load(Ordering::Relaxed) {
-        return Err(ExecutorError::PolicyBlocked);
+    if !shows_a_loaded_page(&page).await? {
+        return Err(ExecutorError::Budget(RenderFailureClass::NavigationFailed));
     }
     let dom = page
         .content()
@@ -264,81 +261,75 @@ async fn render_in_context(
         dom: dom.into_bytes(),
         evidence: NetworkEvidence {
             hops: hops_log.lock().map_or_default(|hops| hops.clone()),
-            blocked_requests: blocked.load(Ordering::Relaxed),
+            blocked_requests: blocked.load(Ordering::Relaxed) + job.refused(),
         },
     })
 }
 
-pub(crate) async fn install_interception(
-    page: &Page,
-    policy: NavigationPolicy,
-) -> Result<(Arc<AtomicU64>, Arc<AtomicBool>), WorkerError> {
-    let blocked = Arc::new(AtomicU64::new(0));
-    let violated = Arc::new(AtomicBool::new(false));
+/// Chromium shows a page of its own when a load fails, and stays blank for a download.
+async fn shows_a_loaded_page(page: &Page) -> Result<bool, ExecutorError> {
+    let tree = page.execute(GetFrameTreeParams::default()).await?;
+    let frame = &tree.result.frame_tree.frame;
+    Ok(frame.unreachable_url.is_none() && frame.url != "about:blank")
+}
 
-    // The listener is registered before the domain is enabled so the first paused request is
-    // never lost.
-    let mut paused = page
-        .event_listener::<EventRequestPaused>()
-        .await
-        .map_err(|error| WorkerError::Infrastructure(Box::new(error)))?;
-    let patterns = vec![
-        RequestPattern::builder()
-            .url_pattern("*")
-            .request_stage(chromiumoxide::cdp::browser_protocol::fetch::RequestStage::Request)
-            .build(),
-    ];
-    let enable = EnableParams::builder().patterns(patterns).build();
-    page.execute(enable).await.map_err(infrastructure)?;
-
-    let page_handle = page.clone();
-    let blocked_task = Arc::clone(&blocked);
-    let violated_task = Arc::clone(&violated);
+async fn deny_downloads(
+    browser: &Browser,
+    context: &BrowserContextId,
+    blocked: &Arc<AtomicU64>,
+) -> Result<(), ExecutorError> {
+    let mut downloads = browser.event_listener::<EventDownloadWillBegin>().await?;
+    let behavior = SetDownloadBehaviorParams::builder()
+        .behavior(SetDownloadBehaviorBehavior::Deny)
+        .browser_context_id(context.clone())
+        .events_enabled(true)
+        .build()
+        .map_err(ExecutorError::InvalidLaunchConfig)?;
+    browser.execute(behavior).await?;
+    let blocked = Arc::downgrade(blocked);
     tokio::spawn(async move {
-        while let Some(event) = paused.next().await {
-            if !navigation_allowed(&event.request.url, &policy).await {
-                deny_request(&page_handle, &event).await;
-                violated_task.store(true, Ordering::Relaxed);
-                continue;
-            }
-            if is_heavy(&event) && deny(&page_handle, &event).await {
-                blocked_task.fetch_add(1, Ordering::Relaxed);
-            }
-            let _ = page_handle
-                .execute(ContinueRequestParams::new(event.request_id.clone()))
-                .await;
+        // The listener belongs to the browser, so it has to end with the job.
+        while let Some(blocked) = downloads.next().await.and(blocked.upgrade()) {
+            blocked.fetch_add(1, Ordering::Relaxed);
         }
     });
-    Ok((blocked, violated))
+    Ok(())
 }
 
-async fn deny_request(page: &Page, event: &EventRequestPaused) {
-    let denied = deny(page, event).await;
-    let _ = denied;
-}
-
-async fn deny(page: &Page, event: &EventRequestPaused) -> bool {
-    let Ok(fail) = FailRequestParams::builder()
-        .request_id(event.request_id.clone())
-        .error_reason(ErrorReason::BlockedByClient)
-        .build()
-    else {
-        return false;
-    };
-    page.execute(fail).await.is_ok()
-}
-
-fn is_heavy(event: &EventRequestPaused) -> bool {
-    use chromiumoxide::cdp::browser_protocol::network::ResourceType;
-    matches!(
-        event.resource_type,
-        ResourceType::Image | ResourceType::Font | ResourceType::Media
-    )
+/// Images, fonts and media have no text. This saves traffic; the proxy keeps the address policy.
+async fn deny_heavy_resources(page: &Page, blocked: &Arc<AtomicU64>) -> Result<(), ExecutorError> {
+    // The listener is registered before the domain is enabled so the first paused request is
+    // never lost.
+    let mut paused = page.event_listener::<EventRequestPaused>().await?;
+    let patterns = [ResourceType::Image, ResourceType::Font, ResourceType::Media].map(|heavy| {
+        RequestPattern::builder()
+            .url_pattern("*")
+            .resource_type(heavy)
+            .request_stage(RequestStage::Request)
+            .build()
+    });
+    page.execute(EnableParams::builder().patterns(patterns).build())
+        .await?;
+    let page = page.clone();
+    let blocked = Arc::clone(blocked);
+    tokio::spawn(async move {
+        while let Some(event) = paused.next().await {
+            let denial =
+                FailRequestParams::new(event.request_id.clone(), ErrorReason::BlockedByClient);
+            if page.execute(denial).await.is_ok() {
+                blocked.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+    Ok(())
 }
 
 impl crate::RenderExecutor for ChromiumExecutor {
-    async fn render(&self, command: &RenderCommand) -> Result<crate::RenderOutcome, WorkerError> {
-        let outcome = ChromiumExecutor::render(self, command).await?;
-        Ok(outcome)
+    async fn render(&self, command: &RenderCommand) -> Result<RenderOutcome, WorkerError> {
+        Ok(ChromiumExecutor::render(self, command).await?)
+    }
+
+    fn usable(&self) -> bool {
+        !self.lost.is_cancelled()
     }
 }

@@ -23,6 +23,9 @@ bytes.workspace = true
 ratatoskr-extractor-blob-store.workspace = true
 figment.workspace = true
 futures-util.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 ratatoskr-render-job.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -30,6 +33,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

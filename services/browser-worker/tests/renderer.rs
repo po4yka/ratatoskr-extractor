@@ -49,7 +49,7 @@ async fn renders_a_page_under_budgets() -> Result<(), Box<dyn std::error::Error>
                 max_url_length: 8_192,
                 allowed_ports: vec![80, 443, server.port()],
             },
-            allow_loopback: true,
+            loopback_ports: vec![server.port()],
         },
     )
     .await?;
@@ -91,7 +91,7 @@ async fn oversized_dom_fails_as_size_limit() -> Result<(), Box<dyn std::error::E
                 max_url_length: 8_192,
                 allowed_ports: vec![80, 443, server.port()],
             },
-            allow_loopback: true,
+            loopback_ports: vec![server.port()],
         },
     )
     .await?;

@@ -84,7 +84,7 @@ async fn empty_shell_escalates_and_completes_from_rendered_dom()
                 max_url_length: 8_192,
                 allowed_ports: vec![80, 443, server.port()],
             },
-            allow_loopback: true,
+            loopback_ports: vec![server.port()],
         },
     )
     .await?;

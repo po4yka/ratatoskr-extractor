@@ -144,8 +144,17 @@ pub trait RenderExecutor: Send + Sync {
         &self,
         command: &RenderCommand,
     ) -> impl std::future::Future<Output = Result<RenderOutcome, WorkerError>> + Send;
+
+    /// Whether another job can succeed. The consumer stops when it cannot, so that the supervisor
+    /// starts a new process instead of a dead one failing every job.
+    fn usable(&self) -> bool {
+        true
+    }
 }
 
+mod chromium;
+mod client_hello;
+mod egress;
 mod executor;
 pub use executor::{ChromiumExecutor, ExecutorError, NavigationPolicy};
 
@@ -238,9 +247,12 @@ where
         };
         match message {
             Ok(message) => {
-                if handle_delivery(&message, context, &executor, &store, &completions).await
-                    == DeliveryOutcome::Terminal
-                {
+                let outcome =
+                    handle_delivery(&message, context, &executor, &store, &completions).await;
+                if !executor.usable() {
+                    return Err(WorkerError::Failed(RenderFailureClass::BrowserUnavailable));
+                }
+                if outcome == DeliveryOutcome::Terminal {
                     handled += 1;
                     if handled >= settings.max_jobs_per_process {
                         tracing::info!(handled, "job budget reached; recycling the process");
