@@ -519,3 +519,43 @@ fn parallel_runs_are_bounded_by_default_and_by_validation() -> Result<(), Box<dy
     }
     Ok(())
 }
+
+#[test]
+fn the_api_listener_is_loopback_and_its_secret_is_long() -> Result<(), Box<dyn std::error::Error>> {
+    const SECRET: &str = "0123456789abcdef0123456789abcdef";
+    let base = Figment::from(Serialized::defaults(ExtractorConfig::built_in(Path::new(
+        "/var/lib/ratatoskr-extractor/blobs",
+    ))))
+    .merge((
+        "database.url",
+        "postgres://extractor:extractor@127.0.0.1:5434/extractor",
+    ));
+    assert!(
+        load_from(&base)?.api.feed_reader_service_secret.is_none(),
+        "no secret, no listener"
+    );
+    let configured = load_from(
+        &base
+            .clone()
+            .merge(("api.feed_reader_service_secret", SECRET)),
+    )?;
+    assert_eq!(configured.api.bind.to_string(), "127.0.0.1:8102");
+    assert!(!format!("{configured:?}").contains(SECRET));
+    assert!(!serde_json::to_string(&configured)?.contains(SECRET));
+
+    for (key, value) in [
+        ("api.bind", "0.0.0.0:8102"),
+        ("api.bind", "192.168.1.2:8102"),
+        ("api.bind", "127.0.0.1:0"),
+        ("api.bind", "127.0.0.1:9088"),
+        ("api.feed_reader_service_secret", "CHANGE-ME"),
+        ("api.feed_reader_service_secret", ""),
+    ] {
+        let Err(ConfigError::Invalid(violations)) = load_from(&base.clone().merge((key, value)))
+        else {
+            return Err(format!("{key}={value} was accepted").into());
+        };
+        assert_eq!(violations.len(), 1, "{key}={value}");
+    }
+    Ok(())
+}
