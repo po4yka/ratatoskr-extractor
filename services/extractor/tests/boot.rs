@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use extractor_eventing::BusConnection;
 use extractor_persistence::test_support::TestDatabase;
+use extractor_service::FEED_READ_ROUTE;
 use extractor_test_support::TemporaryBlobRoot;
 use sqlx::ConnectOptions as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -20,12 +21,15 @@ impl Drop for ProcessGuard {
 }
 
 #[tokio::test]
-async fn configured_process_serves_admin_only() -> Result<(), Box<dyn std::error::Error>> {
+async fn configured_process_serves_each_route_on_its_listener()
+-> Result<(), Box<dyn std::error::Error>> {
     let database = TestDatabase::create().await?;
     let root = TemporaryBlobRoot::create().await?;
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let address = listener.local_addr()?;
-    drop(listener);
+    let api_listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let api = api_listener.local_addr()?;
+    drop((listener, api_listener));
     let binary = env!("CARGO_BIN_EXE_ratatoskr-extractor");
     let database_url = database
         .database
@@ -56,6 +60,11 @@ async fn configured_process_serves_admin_only() -> Result<(), Box<dyn std::error
         .env("RATATOSKR__BUS__DURABLE_NAME", &durable)
         .env("RATATOSKR__BUS__PROVISION_TOPOLOGY", "true")
         .env("RATATOSKR__ADMIN__BIND", address.to_string())
+        .env("RATATOSKR__API__BIND", api.to_string())
+        .env(
+            "RATATOSKR__API__FEED_READER_SERVICE_SECRET",
+            "0123456789abcdef0123456789abcdef",
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -67,6 +76,10 @@ async fn configured_process_serves_admin_only() -> Result<(), Box<dyn std::error
         assert_eq!(http_status(address, path).await?, 200);
     }
     assert_eq!(http_status(address, "/fetch").await?, 404);
+    assert_eq!(http_status(address, FEED_READ_ROUTE).await?, 404);
+    // The route takes only POST, and the listener has nothing else.
+    assert_eq!(http_status(api, FEED_READ_ROUTE).await?, 405);
+    assert_eq!(http_status(api, "/metrics").await?, 404);
 
     let signal = Command::new("kill")
         .arg("-TERM")

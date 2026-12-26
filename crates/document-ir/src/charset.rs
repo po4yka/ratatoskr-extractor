@@ -52,6 +52,48 @@ pub fn decode_html<'a>(bytes: &'a [u8], transport_charset: Option<&str>) -> Cow<
         .0
 }
 
+/// Decodes the bytes of one feed, which is XML or JSON, into text.
+///
+/// Feeds name a wrong encoding more often than pages, so a name counts only when the bytes agree. A
+/// byte order mark decides first. Bytes with characters outside ASCII that are valid UTF-8 are
+/// UTF-8, whatever name they carry: text in another encoding is never valid by chance. Then the
+/// first name that is not UTF-8 decides, `transport_charset` before the XML declaration, and last
+/// the fallback of [`decode_html`].
+#[must_use]
+pub fn decode_xml<'a>(bytes: &'a [u8], transport_charset: Option<&str>) -> Cow<'a, str> {
+    if let Some((encoding, mark_length)) = Encoding::for_bom(bytes) {
+        let content = bytes.get(mark_length..).unwrap_or_default();
+        return encoding.decode_without_bom_handling(content).0;
+    }
+    if !bytes.is_ascii()
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return Cow::Borrowed(text);
+    }
+    transport_charset
+        .and_then(|label| Encoding::for_label(label.as_bytes()))
+        .into_iter()
+        .chain(declaration_encoding(bytes))
+        .find(|encoding| *encoding != UTF_8)
+        .unwrap_or_else(|| fallback_encoding(bytes))
+        .decode_without_bom_handling(bytes)
+        .0
+}
+
+/// Reads the `encoding` of an XML declaration at the start of the bytes.
+fn declaration_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
+    let start = bytes.trim_ascii_start().strip_prefix(b"<?xml")?;
+    let mut scan = Scanner { rest: start };
+    while let Some((name, value)) = scan.attribute() {
+        if name == b"encoding" {
+            // These bytes were readable as ASCII, so they are not UTF-16.
+            return Encoding::for_label(value)
+                .filter(|encoding| *encoding != UTF_16LE && *encoding != UTF_16BE);
+        }
+    }
+    None
+}
+
 fn fallback_encoding(bytes: &[u8]) -> &'static Encoding {
     let mut characters = 0_usize;
     let mut damaged = 0_usize;

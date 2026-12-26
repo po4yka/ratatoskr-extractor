@@ -18,12 +18,17 @@ const MAX_EVENT_BYTES_RANGE: std::ops::RangeInclusive<usize> = 65_536..=8_388_60
 /// Accepted `worker.memory_budget_bytes`: 64 MiB to 64 GiB.
 const MEMORY_BUDGET_RANGE: std::ops::RangeInclusive<u64> = 67_108_864..=68_719_476_736;
 
+/// The least length of a credential that another service sends.
+const MIN_SERVICE_SECRET_BYTES: usize = 32;
+
 /// All validated process configuration.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractorConfig {
     /// Operator listener configuration.
     pub admin: AdminConfig,
+    /// Listener for the other services of the host.
+    pub api: ApiConfig,
     /// Raw artifact storage configuration.
     pub blobs: BlobConfig,
     /// Extractor-owned `PostgreSQL` configuration.
@@ -56,6 +61,17 @@ pub struct ExtractorConfig {
 pub struct AdminConfig {
     /// Address for health and metrics routes.
     pub bind: SocketAddr,
+}
+
+/// Listener for the other services of the host.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiConfig {
+    /// Loopback address of the routes.
+    pub bind: SocketAddr,
+    /// Credential of the caller that reads feeds. The listener does not exist without it.
+    #[serde(default, skip_serializing)]
+    pub feed_reader_service_secret: Option<secrecy::SecretString>,
 }
 
 /// Extractor-owned artifact storage configuration.
@@ -308,6 +324,10 @@ impl ExtractorConfig {
             admin: AdminConfig {
                 bind: SocketAddr::from(([127, 0, 0, 1], 9088)),
             },
+            api: ApiConfig {
+                bind: SocketAddr::from(([127, 0, 0, 1], 8102)),
+                feed_reader_service_secret: None,
+            },
             blobs: BlobConfig {
                 root: blob_root.to_path_buf(),
                 telegram_root: PathBuf::from("/mnt/nvme/ratatoskr/blobs/ratatoskr-telegram"),
@@ -457,6 +477,7 @@ fn validate(config: &ExtractorConfig) -> Vec<ConfigViolation> {
         "must use a non-zero port",
         &mut violations,
     );
+    validate_api(&config.api, config.admin.bind, &mut violations);
     for (path, key) in [
         (&config.blobs.root, "blobs.root"),
         (&config.blobs.telegram_root, "blobs.telegram_root"),
@@ -512,6 +533,30 @@ fn validate(config: &ExtractorConfig) -> Vec<ConfigViolation> {
         );
     }
     violations
+}
+
+fn validate_api(config: &ApiConfig, admin: SocketAddr, violations: &mut Vec<ConfigViolation>) {
+    use secrecy::ExposeSecret as _;
+
+    require(
+        config.bind.ip().is_loopback() && config.bind.port() != 0 && config.bind != admin,
+        "api.bind",
+        "must be a loopback address with a non-zero port, and not that of admin.bind",
+        violations,
+    );
+    require(
+        config
+            .feed_reader_service_secret
+            .as_ref()
+            .is_none_or(|secret| {
+                let secret = secret.expose_secret();
+                secret.len() >= MIN_SERVICE_SECRET_BYTES
+                    && secret.bytes().all(|byte| byte.is_ascii_graphic())
+            }),
+        "api.feed_reader_service_secret",
+        "must have at least 32 visible ASCII characters",
+        violations,
+    );
 }
 
 fn validate_database(config: &DatabaseConfig, violations: &mut Vec<ConfigViolation>) {

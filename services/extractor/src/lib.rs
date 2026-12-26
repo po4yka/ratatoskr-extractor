@@ -3,6 +3,7 @@
 //! Process composition for Ratatoskr Extractor.
 
 mod escalation;
+mod feed_reader;
 mod memory;
 mod pdf_run;
 mod peer_blobs;
@@ -12,6 +13,7 @@ mod worker;
 mod youtube_media;
 pub mod youtube_pipeline;
 
+pub use feed_reader::{FEED_READ_ROUTE, feed_reader_router};
 pub use memory::{MemoryBudget, RunMemory};
 pub use peer_blobs::PeerBlobs;
 pub use pipeline::{
