@@ -62,9 +62,45 @@ Tests: `services/browser-worker/tests/renderer.rs`, `services/browser-worker/tes
 - The proxy serves while a job runs. The end of the job closes all its connections.
 - WebRTC may use no UDP outside a proxy, and QUIC is off. WebTransport does not work behind a proxy.
 - The traffic of Chromium itself goes to a port that serves nothing.
-- Limits of this barrier: it holds as long as Chromium keeps to its proxy setting. A page that takes over the browser process can open its own connections. Planned: the rules of a service unit for that case.
+- Limits of this barrier: it holds as long as Chromium keeps to its proxy setting. A page that takes over the browser process can open its own connections. The kernel rules of the next section are for that case.
 
 Tests: `services/browser-worker/tests/egress.rs`, `services/browser-worker/src/egress/tests.rs`, `services/browser-worker/src/client_hello.rs`.
+
+## Service unit and kernel rules
+
+`deploy/systemd/ratatoskr-browser-worker.service` runs the worker as its own user, `ratatoskr-browser-worker`. `deploy/nftables/ratatoskr-browser-worker.nft` says what that user may connect to, whichever process of it asks. The unit loads the rules as root before each start, and does not start without them.
+
+| Destination of the user | Rule |
+|---|---|
+| port 53, any address | allowed: the resolver can be on loopback or in the home network |
+| `127.0.0.1:4222` | allowed: the broker |
+| `127.0.0.1`, ports 32768 to 60999 | allowed: the proxy and the control connection of Chromium get random ports from there |
+| every other loopback port, and every address of the host itself | refused |
+| private, link-local, shared (`100.64.0.0/10`), reserved and multicast addresses | refused |
+| IPv6 | refused, and the unit has no IPv6 sockets |
+| other addresses, TCP ports 80 and 443 | allowed |
+| everything else | refused |
+
+- The two barriers have different tasks. The proxy knows the job, the name and the protocol, and holds against a page. The kernel knows only the user, the address and the port, and holds against a process that ignores the proxy.
+- The broker and a forbidden service can both be on `127.0.0.1`, so the kernel rule is about ports. `IPAddressDeny=` of systemd has no ports, and does nothing without a word when the kernel cannot do it.
+- A computer of the home network can have a public IPv6 address, which no rule can tell from the internet. That is why the worker has no IPv6. A site with only IPv6 addresses cannot be rendered.
+- What stays open to a page that takes over Chromium: the resolver, any service that listens on `127.0.0.1` in the random range, and the login of the broker with the narrow rights of the worker.
+- `nft flush ruleset` and a reload of `nftables.service` remove the rules until the worker starts again. A stop or a restart of `nftables.service` does the same to the worker.
+
+The unit has the hardening of the extractor, except for what the sandbox and the JavaScript engine of Chromium need:
+
+| Setting | Reason |
+|---|---|
+| no `MemoryDenyWriteExecute=` | the engine compiles to memory that it runs |
+| `RestrictNamespaces=user pid net` | Chromium locks up its renderers in these kinds of namespaces |
+| `SystemCallFilter=` with `chroot` | a renderer loses the file system with it |
+| `HOME` and the XDG directories in the private `/tmp` | Chromium writes there |
+
+`NoNewPrivileges=yes` stays, because this sandbox needs no setuid helper. The kernel must allow unprivileged user namespaces, as Debian does. `--no-sandbox` is never the answer to a failed start.
+
+On SIGTERM the worker ends the render in progress and exits with success. The log has one line for each render, with its id and its result and without its URL.
+
+Tests: `tools/check-browser-unit.sh`, which CI runs on `linux/arm64` with Debian 13 and its Chromium.
 
 ## Recycling
 

@@ -171,7 +171,7 @@ jobs:
       # The deployable set, exactly. `export` is the stage `ratatoskr-workspace`'s
       # reusable-release-artifact workflow publishes; its check refuses a binary no unit starts as
       # firmly as a missing one.
-      - name: The export stage holds exactly the extractor, for aarch64
+      - name: The export stage holds exactly the two binaries, for aarch64
         run: |
           set -euo pipefail
           docker buildx build \
@@ -179,11 +179,14 @@ jobs:
             --build-arg RATATOSKR_GIT_SHA="$GITHUB_SHA" \
             --output "type=local,dest=$RUNNER_TEMP/export" .
           actual=$(python3 -c 'import os, sys; print(" ".join(sorted(os.listdir(sys.argv[1]))))' "$RUNNER_TEMP/export")
-          if [ "$actual" != "ratatoskr-extractor" ]; then
-            echo "::error::the export stage holds '$actual', expected 'ratatoskr-extractor'"
+          expected="ratatoskr-browser-worker ratatoskr-extractor"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::the export stage holds '$actual', expected '$expected'"
             exit 1
           fi
-          file "$RUNNER_TEMP/export/ratatoskr-extractor" | tee /dev/stderr | grep -q 'ARM aarch64'
+          for binary in $expected; do
+            file "$RUNNER_TEMP/export/$binary" | tee /dev/stderr | grep -q 'ARM aarch64'
+          done
 
       # Start, ready, SIGTERM, exit 0, against the real artifact. The extractor applies its own
       # schema, and `PROVISION_TOPOLOGY` lets it declare the stream and its durable, which Edge does
@@ -235,6 +238,16 @@ jobs:
             exit 1
           fi
           docker rm -f smoke smoke-db smoke-bus
+
+      # The same for the browser worker, under its real unit: Debian 13 with systemd, nftables and the
+      # Chromium of Debian in a container. It renders a page and tries what the kernel must refuse.
+      # The page size of this runner is 4 KiB, not the 16 KiB of the host.
+      - name: The browser worker renders under its unit and stops cleanly
+        run: |
+          # Ubuntu denies unprivileged user namespaces, which the sandbox of Chromium needs. Debian
+          # allows them.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          tools/check-browser-unit.sh "$RUNNER_TEMP/export"
 
   # The artifact of this commit, published only after the gate and the arm64 smoke test have passed
   # on it: `ghcr.io/po4yka/ratatoskr-extractor:sha-<commit>` with SHA256SUMS, an SPDX SBOM and a

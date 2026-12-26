@@ -16,6 +16,7 @@ BROWSER_BLOBS_ROOT=/mnt/nvme/ratatoskr/blobs/ratatoskr-extractor-browser-worker
 BROWSER_DURABLE_NAME=ratatoskr_browser_worker
 BROWSER_COMPLETIONS_BUCKET=browser_worker_completions
 # Terminal render jobs handled before the process exits so its supervisor restarts it with fresh
-# Chromium. Uncomment BROWSER_CHROME_BIN only when Chromium is not on PATH.
+# Chromium.
 BROWSER_MAX_JOBS_PER_PROCESS=500
-# BROWSER_CHROME_BIN=/usr/bin/chromium
+# The program itself and not /usr/bin/chromium: that script adds the options of /etc/chromium.d.
+BROWSER_CHROME_BIN=/usr/lib/chromium/chromium

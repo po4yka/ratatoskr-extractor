@@ -379,5 +379,5 @@ The ordinary HTML service path, parser, deterministic evaluator, small calibrati
 PDF extraction with typed encrypted/pathological failure modes, the Hacker News/Reddit provider
 adapters with link-post resolution and typed fall-through on provider response-content failures,
 and the isolated browser worker (fresh isolated context per job, denied heavy subresources, SSRF
-revalidation of every hop, finite budgets), plus offline corpus, fuzz, and performance
+revalidation of every hop, finite budgets, a systemd unit with its own kernel egress rules), plus offline corpus, fuzz, and performance
 evidence, are implemented. OCR for scanned PDFs remains planned.

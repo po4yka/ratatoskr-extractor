@@ -105,7 +105,56 @@ worker.conf.example` is its `EnvironmentFile`: `BROWSER_NATS_URL`, `BROWSER_NKEY
 worker does not know fails the build. It sets no `BROWSER_PROVISION_TOPOLOGY`: Edge provisions the
 `ratatoskr_browser_worker` durable and the `browser_worker_completions` bucket first, and the worker
 refuses to run until they exist. The `browser` profile of `compose.yaml` is for development against
-an unauthenticated broker only. A systemd unit for the worker is not provided yet.
+an unauthenticated broker only.
+
+The worker needs Debian's Chromium and nftables. Do not add `--no-sandbox` anywhere. `docs/specs/
+render-pipeline.md` (section "Service unit and kernel rules") explains the unit.
+
+```bash
+sudo apt-get install -y chromium nftables
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin ratatoskr-browser-worker
+# The group of the directory is the extractor's, which reads the rendered pages. setgid passes it on.
+sudo install -d -m 2750 -o ratatoskr-browser-worker -g ratatoskr-extractor \
+  /mnt/nvme/ratatoskr/blobs/ratatoskr-extractor-browser-worker
+sudo install -m 0640 -o root -g ratatoskr-browser-worker /path/to/extractor-browser-worker.nkey \
+  /etc/ratatoskr/extractor-browser-worker.nkey
+sudo install -m 0755 out/ratatoskr-browser-worker /usr/local/bin/ratatoskr-browser-worker
+sudo install -m 0640 -o root -g ratatoskr-browser-worker \
+  deploy/systemd/browser-worker.conf.example /etc/ratatoskr/browser-worker.conf
+sudo install -m 0644 deploy/nftables/ratatoskr-browser-worker.nft /etc/ratatoskr/browser-worker.nft
+sudo install -m 0644 deploy/systemd/ratatoskr-browser-worker.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now ratatoskr-browser-worker
+```
+
+The extractor sends no job before `RATATOSKR__RENDER__ENABLED=true` in `extractor.conf`, with
+`RATATOSKR__RENDER__WORKER_BLOBS_ROOT` as in the example.
+
+### Check Chromium on the host
+
+The kernel of the Raspberry Pi 5 has pages of 16 KiB, which CI does not have. Chromium before 134
+crashed on it, some of the time only after half a minute. Run this after the unit has started once, so
+that the kernel rules are in place, before you turn rendering on:
+
+```bash
+getconf PAGESIZE; apt-cache policy chromium | head -3; tail -n 1 /mnt/nvme/ratatoskr/logs/browser-worker.log
+for run in 1 2 3 4 5; do
+  sudo systemd-run --quiet --wait --pipe --collect --uid=ratatoskr-browser-worker \
+    --property=PrivateTmp=yes --property=NoNewPrivileges=yes --property=MemoryMax=1536M \
+    --property="RestrictNamespaces=user pid net" --property="SystemCallFilter=@system-service chroot" \
+    --property=SystemCallErrorNumber=EPERM --setenv=HOME=/tmp \
+    /usr/bin/timeout 60 /usr/lib/chromium/chromium --headless --user-data-dir=/tmp/check \
+    --no-first-run --disable-gpu --dump-dom https://quotes.toscrape.com/js/ 2>/dev/null \
+    | grep -o 'class="quote"' | wc -l
+done
+```
+
+Good: `16384`, version 134 or later, a log line with `the worker waits for render jobs`, and `10` five
+times. The ten quotes exist only after JavaScript has run. A `0` is a crash, or no network: run the
+command without `2>/dev/null` and read the message. These runs are short, and a crash can
+need half a minute, so also read `render_failed` and the restarts of the unit during the first days
+(`systemctl show -p NRestarts ratatoskr-browser-worker`). If Chromium crashes, leave rendering off; the
+4 KiB kernel of the Raspberry Pi is the fallback.
 
 ## Outbox delivery and readiness
 

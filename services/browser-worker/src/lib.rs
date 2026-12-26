@@ -236,6 +236,7 @@ where
     let mut messages = consumer.messages().await.map_err(infrastructure)?;
     let context = &context;
     let mut handled: u32 = 0;
+    tracing::info!("the worker waits for render jobs");
     loop {
         let delivery = tokio::select! {
             biased;
@@ -371,6 +372,12 @@ where
                     return DeliveryOutcome::Skipped;
                 }
             };
+            tracing::info!(
+                render_id = %command.render_id,
+                dom_bytes = blob.length_bytes,
+                blocked_requests = outcome.evidence.blocked_requests,
+                "render_completed"
+            );
             let completed = RenderCompleted {
                 render_id: command.render_id,
                 final_url: outcome.final_url,
@@ -385,6 +392,7 @@ where
             }
         }
         Err(WorkerError::Failed(class)) => {
+            tracing::info!(render_id = %command.render_id, class = class.as_str(), "render_failed");
             let failed = RenderFailed {
                 render_id: command.render_id,
                 class,

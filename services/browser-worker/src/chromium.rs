@@ -10,6 +10,8 @@ use tokio::process::{Child, ChildStderr, Command};
 use crate::ExecutorError;
 
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// An error takes no further line from the output of Chromium after this many bytes.
+const MAX_START_OUTPUT: usize = 2_000;
 
 /// A running Chromium. Dropping it ends the process and removes its profile.
 #[derive(Debug)]
@@ -54,27 +56,30 @@ impl Chromium {
         let mut chromium = Self { child, profile };
         let address = tokio::time::timeout(LAUNCH_TIMEOUT, chromium.control_address())
             .await
-            .ok()
-            .flatten()
-            .ok_or_else(|| {
-                ExecutorError::InvalidLaunchConfig(
-                    "Chromium did not open its control connection".to_owned(),
-                )
-            })?;
+            .unwrap_or_else(|_| Err("Chromium did not answer in time".to_owned()))
+            .map_err(ExecutorError::InvalidLaunchConfig)?;
         Ok((chromium, address))
     }
 
-    async fn control_address(&mut self) -> Option<String> {
-        let mut lines = BufReader::new(self.child.stderr.take()?).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Some((_, address)) = line.split_once("DevTools listening on ") {
-                let address = address.trim().to_owned();
-                // Chromium stops when nobody reads its output.
-                tokio::spawn(drain(lines));
-                return Some(address);
+    /// The error holds what Chromium said before it ended. No page is open yet, so that is about
+    /// the start only.
+    async fn control_address(&mut self) -> Result<String, String> {
+        let mut said = String::new();
+        if let Some(output) = self.child.stderr.take() {
+            let mut lines = BufReader::new(output).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some((_, address)) = line.split_once("DevTools listening on ") {
+                    // Chromium stops when nobody reads its output.
+                    tokio::spawn(drain(lines));
+                    return Ok(address.trim().to_owned());
+                }
+                if said.len() < MAX_START_OUTPUT {
+                    said.push_str(line.trim());
+                    said.push_str("; ");
+                }
             }
         }
-        None
+        Err(format!("Chromium ended at the start: {said}"))
     }
 
     pub(crate) fn kill(&mut self) {

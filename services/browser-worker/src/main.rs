@@ -9,8 +9,30 @@ async fn production_executor(
     ChromiumExecutor::launch(chrome_bin).await
 }
 
+/// Writes the lines of the worker only. Its libraries may log what a page sent.
+fn start_logs() {
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter("off,browser_worker=info,ratatoskr_browser_worker=info")
+        .init();
+}
+
+/// Ends the consumer on SIGTERM or Ctrl-C, after the render that is in progress.
+async fn stop_on_signal(cancellation: tokio_util::sync::CancellationToken) -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        _ = terminate.recv() => {}
+        interrupted = tokio::signal::ctrl_c() => interrupted?,
+    }
+    cancellation.cancel();
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
+    start_logs();
     let settings = match WorkerSettings::load() {
         Ok(settings) => settings,
         Err(error) => {
@@ -18,6 +40,8 @@ async fn main() {
             std::process::exit(78);
         }
     };
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    tokio::spawn(stop_on_signal(cancellation.clone()));
     let executor = match production_executor(settings.chrome_bin.clone()).await {
         Ok(executor) => executor,
         Err(error) => {
@@ -25,7 +49,6 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let cancellation = tokio_util::sync::CancellationToken::new();
     let client = match browser_worker::connect(&settings).await {
         Ok(client) => client,
         Err(error) => {
