@@ -46,6 +46,7 @@ Tests: `services/extractor/tests/render_escalation.rs`, `crates/eventing/tests/r
 - Without a working Chromium the worker exits with an error after the job that found out. The other jobs stay on the queue for the next process.
 - Image, font and media requests are denied and counted.
 - WebSocket connections and downloads are denied and counted with them.
+- Chromium opens the URL of the command as it is. It does not turn `http` into `https`.
 - The page gets one navigation and 750 ms to settle. Navigation time, total time and DOM size are limited by the command. A DOM above the limit is `size_limit`, and no bytes are stored. The same class ends a job that receives more than 64 MiB.
 - A page that cannot be loaded is `navigation_failed`. An address that answers with a download never loads and ends as `navigation_timeout`.
 - The DOM is stored as `text/html` under the owner `ratatoskr-browser-worker`.

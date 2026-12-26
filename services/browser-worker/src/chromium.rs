@@ -113,6 +113,8 @@ fn arguments(proxy: &str, profile: &Path) -> Vec<String> {
         "--disable-quic",
         "--webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        // Chromium would ask for https in place of http and show a warning when that fails.
+        "--disable-features=HttpsUpgrades,HttpsFirstBalancedMode,HttpsFirstBalancedModeAutoEnable",
         // Traffic that no page asked for.
         "--disable-background-networking",
         "--disable-component-update",

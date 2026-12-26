@@ -378,7 +378,8 @@ async fn an_encrypted_web_socket_is_refused_and_a_page_is_not() {
         NavigationPolicy {
             routing: extractor_url_routing::RoutingPolicy {
                 max_url_length: 8_192,
-                allowed_ports: vec![site, secure],
+                // 443 as in production: Chrome also connects to its vendor, which is no violation.
+                allowed_ports: vec![80, 443, site, secure],
             },
             loopback_ports: vec![site, secure],
         },
