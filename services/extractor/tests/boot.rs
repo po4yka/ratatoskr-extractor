@@ -11,6 +11,8 @@ use extractor_test_support::TemporaryBlobRoot;
 use sqlx::ConnectOptions as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+const SECRET: &str = "0123456789abcdef0123456789abcdef";
+
 struct ProcessGuard(Child);
 
 impl Drop for ProcessGuard {
@@ -61,12 +63,9 @@ async fn configured_process_serves_each_route_on_its_listener()
         .env("RATATOSKR__BUS__PROVISION_TOPOLOGY", "true")
         .env("RATATOSKR__ADMIN__BIND", address.to_string())
         .env("RATATOSKR__API__BIND", api.to_string())
-        .env(
-            "RATATOSKR__API__FEED_READER_SERVICE_SECRET",
-            "0123456789abcdef0123456789abcdef",
-        )
+        .env("RATATOSKR__API__FEED_READER_SERVICE_SECRET", SECRET)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
     let mut process = ProcessGuard(child);
@@ -81,12 +80,35 @@ async fn configured_process_serves_each_route_on_its_listener()
     assert_eq!(http_status(api, FEED_READ_ROUTE).await?, 405);
     assert_eq!(http_status(api, "/metrics").await?, 404);
 
+    // Two probes leave no trace. A wrong secret and a wrong request do, one each.
+    for (secret, body, status) in [
+        (SECRET, "", 400),
+        (SECRET, "", 400),
+        ("wrong", "", 401),
+        (SECRET, "{}", 400),
+    ] {
+        assert_eq!(post_feed_read(api, secret, body).await?, status, "{body:?}");
+    }
+    let (_, metrics) = http(address, "GET /metrics HTTP/1.1", "").await?;
+    let mut counted = metrics
+        .lines()
+        .filter(|line| line.starts_with("ratatoskr_extractor_feed_reads_total{"))
+        .collect::<Vec<_>>();
+    counted.sort_unstable();
+    assert_eq!(counted.len(), 2, "{counted:?}");
+    assert!(counted[0].contains("\"invalid_request\"") && counted[0].ends_with(" 1"));
+    assert!(counted[1].contains("\"unauthorized\"") && counted[1].ends_with(" 1"));
+
     let signal = Command::new("kill")
         .arg("-TERM")
         .arg(process.0.id().to_string())
         .status()?;
     assert!(signal.success());
     wait_for_exit(&mut process.0).await?;
+    let mut output = process.0.stdout.take().ok_or("no output")?;
+    let log = std::io::read_to_string(&mut output)?;
+    let reads = log.lines().filter(|line| line.contains("feed_read\""));
+    assert_eq!(reads.count(), 2, "{log}");
     stream.delete_consumer(&durable).await?;
     database.cleanup().await?;
     Ok(())
@@ -147,8 +169,29 @@ async fn wait_for_status(
 }
 
 async fn http_status(address: SocketAddr, path: &str) -> Result<u16, Box<dyn std::error::Error>> {
+    Ok(http(address, &format!("GET {path} HTTP/1.1"), "").await?.0)
+}
+
+async fn post_feed_read(
+    address: SocketAddr,
+    secret: &str,
+    body: &str,
+) -> Result<u16, Box<dyn std::error::Error>> {
+    let head = format!(
+        "POST {FEED_READ_ROUTE} HTTP/1.1\r\nAuthorization: Bearer {secret}\r\nContent-Length: {}",
+        body.len()
+    );
+    Ok(http(address, &head, body).await?.0)
+}
+
+/// Sends one request and returns the status and the whole response.
+async fn http(
+    address: SocketAddr,
+    head: &str,
+    body: &str,
+) -> Result<(u16, String), Box<dyn std::error::Error>> {
     let mut stream = tokio::net::TcpStream::connect(address).await?;
-    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let request = format!("{head}\r\nHost: localhost\r\nConnection: close\r\n\r\n{body}");
     stream.write_all(request.as_bytes()).await?;
     let mut response = String::new();
     stream.read_to_string(&mut response).await?;
@@ -161,7 +204,7 @@ async fn http_status(address: SocketAddr, path: &str) -> Result<u16, Box<dyn std
         .nth(1)
         .ok_or("HTTP status code is missing")?
         .parse()?;
-    Ok(status)
+    Ok((status, response))
 }
 
 async fn wait_for_exit(child: &mut Child) -> Result<(), Box<dyn std::error::Error>> {
