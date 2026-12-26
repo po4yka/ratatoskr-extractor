@@ -359,3 +359,67 @@ impl RenderExecutor for FailingExecutorProxy {
         self.0.render(command).await
     }
 }
+
+/// Its browser died during the first job.
+struct DeadExecutor;
+
+impl RenderExecutor for DeadExecutor {
+    fn render(
+        &self,
+        _command: &RenderCommand,
+    ) -> impl Future<Output = Result<RenderOutcome, WorkerError>> + Send {
+        std::future::ready(Err(WorkerError::Failed(
+            render_job::RenderFailureClass::BrowserUnavailable,
+        )))
+    }
+
+    fn usable(&self) -> bool {
+        false
+    }
+}
+
+#[tokio::test]
+async fn a_worker_without_a_browser_leaves_the_other_jobs_to_its_successor()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _bus = BUS_LOCK.lock().await;
+    let client = async_nats::connect(&nats_url()).await?;
+    let context = jetstream::new(client);
+    let blobs = extractor_test_support::TemporaryBlobRoot::create().await?;
+    let settings = WorkerSettings {
+        nats_url: nats_url(),
+        chrome_bin: None,
+        blobs_root: blobs.path().to_path_buf(),
+        durable_name: format!("render_dead_{}", uuid::Uuid::now_v7().simple()),
+        completions_bucket: format!("render_dead_{}", uuid::Uuid::now_v7().simple()),
+        max_jobs_per_process: 100,
+        nkey_seed_path: None,
+        provision_topology: true,
+    };
+    provision_fresh_stream(&context).await?;
+    let events_publisher = extractor_eventing::BusConnection::connect(&nats_url()).await?;
+    events_publisher.ensure_event_stream().await?;
+    for _ in 0..2 {
+        let payload = serde_json::to_vec(&variant_command(uuid::Uuid::now_v7()))?;
+        context
+            .publish(RENDER_REQUESTED_SUBJECT, payload.into())
+            .await?
+            .await?;
+    }
+    let consumer = run_render_consumer(
+        context.clone(),
+        settings.clone(),
+        DeadExecutor,
+        CancellationToken::new(),
+    );
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), consumer).await?;
+    assert!(ended.is_err(), "the process ends with an error");
+    let entries = context
+        .get_key_value(&settings.completions_bucket)
+        .await?
+        .keys()
+        .await?
+        .count()
+        .await;
+    assert_eq!(entries, 1, "only the first job was taken");
+    Ok(())
+}

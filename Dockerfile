@@ -1,12 +1,13 @@
-# The deployment artifact: the extractor binary, built for the machine it runs on.
+# The deployment artifact: the extractor and the browser worker, built for the machine they run on.
 #
 # `ratatoskr-workspace/docs/DEPLOYMENT_TARGET.md` fixes the target as one Raspberry Pi 5: `aarch64`,
 # Debian 12, glibc 2.36. A binary linked against a newer glibc does not start against an older one,
 # so the builder is Debian 12 (`bookworm`) as well, and the runtime stage is the same release.
 #
 # Three stages, in this order: `builder`, `export` and `runtime`. A plain `docker build` builds the
-# LAST stage, so `runtime` stays last; CI's arm64 smoke test runs the binary in it. `export` holds
-# only the binary, and is what `ratatoskr-workspace`'s reusable-release-artifact workflow publishes
+# LAST stage, so `runtime` stays last; CI's arm64 smoke test runs the extractor in it. The worker is
+# tested under its unit instead (tools/check-browser-unit.sh). `export` holds only the binaries, and is
+# what `ratatoskr-workspace`'s reusable-release-artifact workflow publishes
 # for each commit on main:
 #
 #     docker buildx build --platform linux/arm64 --target export --output type=local,dest=out .
@@ -34,23 +35,25 @@ ENV RATATOSKR_GIT_SHA=${RATATOSKR_GIT_SHA}
 
 COPY . .
 
-# `--locked`, as the gate builds. Only the deployed binary: the browser worker has no unit yet, and
-# the release-artifact check refuses a binary that no unit starts.
+# `--locked`, as the gate builds. One binary for each unit in deploy/systemd: the release-artifact
+# check refuses a missing binary, and one that no unit starts.
 #
 # The registry, the git checkouts and `target/` are BuildKit cache mounts, so a rebuild compiles only
-# what changed. A cache mount is not part of the layer, so the binary is copied to `/out` in the same
+# what changed. A cache mount is not part of the layer, so the binaries are copied to `/out` in the same
 # step.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/build/target \
-    cargo build --release --locked -p ratatoskr-extractor-service --bin ratatoskr-extractor \
+    cargo build --release --locked \
+        -p ratatoskr-extractor-service --bin ratatoskr-extractor \
+        -p ratatoskr-browser-worker --bin ratatoskr-browser-worker \
  && mkdir /out \
- && cp target/release/ratatoskr-extractor /out/
+ && cp target/release/ratatoskr-extractor target/release/ratatoskr-browser-worker /out/
 
 # ---------------------------------------------------------------------------------------------
 # export
 # ---------------------------------------------------------------------------------------------
-# Only the binary: the local exporter writes this stage's whole filesystem, and all of it is published.
+# Only the binaries: the local exporter writes this stage's whole filesystem, and all of it is published.
 FROM scratch AS export
 COPY --from=builder /out/ /
 

@@ -29,4 +29,6 @@ RATATOSKR__WORKER__MEMORY_BUDGET_BYTES=536870912
 RATATOSKR__RENDER__ENABLED=false
 RATATOSKR__RENDER__ALLOWED_HOSTS=[]
 RATATOSKR__RENDER__MAX_ESCALATIONS_PER_DAY=500
+# Where the browser worker stores rendered pages: BROWSER_BLOBS_ROOT in browser-worker.conf.
+RATATOSKR__RENDER__WORKER_BLOBS_ROOT=/mnt/nvme/ratatoskr/blobs/ratatoskr-extractor-browser-worker
 RATATOSKR__TELEMETRY__LOG_FORMAT=json

@@ -2557,6 +2557,9 @@ dependencies = [
  "figment",
  "futures-util",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "ratatoskr-extractor-blob-store",
  "ratatoskr-extractor-eventing",
  "ratatoskr-extractor-test-support",
@@ -2569,6 +2572,8 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
+ "url",
  "uuid",
 ]
 

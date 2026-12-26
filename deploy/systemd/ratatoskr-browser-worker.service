@@ -1,0 +1,78 @@
+[Unit]
+Description=Ratatoskr Browser Worker
+Documentation=https://github.com/po4yka/ratatoskr-extractor/blob/main/deploy/README.md
+After=network-online.target docker.service nftables.service
+Wants=network-online.target docker.service
+StartLimitIntervalSec=0
+# Stopped and restarted with the rest of the deployment; see ratatoskr.target in ratatoskr-platform.
+PartOf=ratatoskr.target
+# A stop or restart of the firewall service of Debian removes every rule, so the worker goes with it.
+PartOf=nftables.service
+
+[Service]
+Type=exec
+User=ratatoskr-browser-worker
+Group=ratatoskr-browser-worker
+EnvironmentFile=/etc/ratatoskr/browser-worker.conf
+# `+`: as root. When the kernel refuses the rules, the worker does not start.
+ExecStartPre=+/usr/sbin/nft -f /etc/ratatoskr/browser-worker.nft
+ExecStart=/usr/local/bin/ratatoskr-browser-worker
+# The worker exits with success after BROWSER_MAX_JOBS_PER_PROCESS jobs to get a fresh Chromium.
+Restart=always
+RestartSec=10s
+# `mixed`: only the worker gets SIGTERM. It ends the render in progress, 45 seconds by default,
+# while Chromium still runs.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=60s
+
+StandardOutput=append:/mnt/nvme/ratatoskr/logs/browser-worker.log
+StandardError=append:/mnt/nvme/ratatoskr/logs/browser-worker.log
+
+# Chromium writes below its home. PrivateTmp= gives an own directory that goes away with the service.
+Environment=HOME=/tmp XDG_CONFIG_HOME=/tmp XDG_CACHE_HOME=/tmp
+Environment=MALLOC_ARENA_MAX=2
+MemoryHigh=1G
+MemoryMax=1536M
+CPUQuota=200%
+# Threads count, and Chromium has many.
+TasksMax=512
+
+# The differences from ratatoskr-extractor.service are what the sandbox of Chromium needs:
+# - MemoryDenyWriteExecute= is absent. The JavaScript engine compiles to memory that it runs.
+# - RestrictNamespaces= allows the three kinds in which Chromium locks up its renderers.
+# - SystemCallFilter= adds chroot, with which a renderer loses the file system.
+# NoNewPrivileges= stays: that sandbox needs no setuid helper. Never add --no-sandbox instead.
+NoNewPrivileges=yes
+RestrictNamespaces=user pid net
+SystemCallFilter=@system-service chroot
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+# No IPv6: see deploy/nftables/ratatoskr-browser-worker.nft.
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# The group of the blob root is that of the extractor, which reads the rendered pages.
+UMask=0027
+# /etc/ratatoskr is 0750 root:ratatoskr, so the worker needs the group for its nkey seed.
+SupplementaryGroups=ratatoskr
+ReadWritePaths=/mnt/nvme/ratatoskr/blobs/ratatoskr-extractor-browser-worker
+ReadOnlyPaths=/etc/ratatoskr/extractor-browser-worker.nkey
+# What the worker has no business with, whatever the modes of the files say.
+InaccessiblePaths=-/mnt/nvme/ratatoskr/blobs/ratatoskr-extractor -/mnt/nvme/ratatoskr/logs -/run/docker.sock
+
+[Install]
+WantedBy=ratatoskr.target

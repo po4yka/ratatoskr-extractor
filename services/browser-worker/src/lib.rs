@@ -144,8 +144,17 @@ pub trait RenderExecutor: Send + Sync {
         &self,
         command: &RenderCommand,
     ) -> impl std::future::Future<Output = Result<RenderOutcome, WorkerError>> + Send;
+
+    /// Whether another job can succeed. The consumer stops when it cannot, so that the supervisor
+    /// starts a new process instead of a dead one failing every job.
+    fn usable(&self) -> bool {
+        true
+    }
 }
 
+mod chromium;
+mod client_hello;
+mod egress;
 mod executor;
 pub use executor::{ChromiumExecutor, ExecutorError, NavigationPolicy};
 
@@ -227,6 +236,7 @@ where
     let mut messages = consumer.messages().await.map_err(infrastructure)?;
     let context = &context;
     let mut handled: u32 = 0;
+    tracing::info!("the worker waits for render jobs");
     loop {
         let delivery = tokio::select! {
             biased;
@@ -238,9 +248,12 @@ where
         };
         match message {
             Ok(message) => {
-                if handle_delivery(&message, context, &executor, &store, &completions).await
-                    == DeliveryOutcome::Terminal
-                {
+                let outcome =
+                    handle_delivery(&message, context, &executor, &store, &completions).await;
+                if !executor.usable() {
+                    return Err(WorkerError::Failed(RenderFailureClass::BrowserUnavailable));
+                }
+                if outcome == DeliveryOutcome::Terminal {
                     handled += 1;
                     if handled >= settings.max_jobs_per_process {
                         tracing::info!(handled, "job budget reached; recycling the process");
@@ -359,6 +372,12 @@ where
                     return DeliveryOutcome::Skipped;
                 }
             };
+            tracing::info!(
+                render_id = %command.render_id,
+                dom_bytes = blob.length_bytes,
+                blocked_requests = outcome.evidence.blocked_requests,
+                "render_completed"
+            );
             let completed = RenderCompleted {
                 render_id: command.render_id,
                 final_url: outcome.final_url,
@@ -373,6 +392,7 @@ where
             }
         }
         Err(WorkerError::Failed(class)) => {
+            tracing::info!(render_id = %command.render_id, class = class.as_str(), "render_failed");
             let failed = RenderFailed {
                 render_id: command.render_id,
                 class,

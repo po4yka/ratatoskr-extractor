@@ -1,0 +1,47 @@
+# What the user of the browser worker may connect to. ratatoskr-browser-worker.service loads this
+# file before each start, and does not start without it.
+#
+# The proxy inside the worker checks the destinations of a page. This is the second barrier, for a
+# page that takes over Chromium. The kernel applies it to the whole user, so it holds whatever runs.
+# IPAddressDeny= of systemd is no substitute: it has no ports, and the broker, the resolver and
+# forbidden services share 127.0.0.1 or the home network.
+
+# The first line makes the second one valid when the table does not exist yet.
+table inet ratatoskr_browser_worker {}
+delete table inet ratatoskr_browser_worker
+
+table inet ratatoskr_browser_worker {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		# Only packets that surely belong to the user. A packet without a socket goes on.
+		meta skuid "ratatoskr-browser-worker" goto worker
+	}
+
+	chain worker {
+		ct state established,related accept
+
+		# Names: the resolver can be on loopback or in the home network.
+		meta l4proto { tcp, udp } th dport 53 accept
+
+		# The broker.
+		ip daddr 127.0.0.1 tcp dport 4222 accept
+		# The proxy and the control connection of Chromium. The kernel gives both a port from this
+		# range, where no service of the host may listen.
+		ip daddr 127.0.0.1 tcp dport 32768-60999 accept
+
+		# An address of the host itself, whatever it is, goes through loopback.
+		oifname "lo" reject
+		# This network, private, shared, link-local, documentation, benchmark and multicast.
+		ip daddr {
+			0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+			192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24,
+			203.0.113.0/24, 224.0.0.0/3
+		} reject
+		# A computer of the home network can have a public IPv6 address, which nothing here can tell
+		# from an address on the internet.
+		meta nfproto ipv6 reject
+
+		tcp dport { 80, 443 } accept
+		reject
+	}
+}

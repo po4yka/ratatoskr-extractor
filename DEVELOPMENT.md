@@ -92,6 +92,10 @@ render jobs so its supervisor restarts it with fresh Chromium.
 The `browser` compose profile enforces a 2-CPU, 1-GiB, and 256-PID ceiling with `restart: always`;
 the job limit bounds slow leaks before the cgroup limits have to stop the process.
 
+`tools/check-browser-unit.sh <directory with the binary>` runs the worker under its real systemd unit
+in a privileged container with Debian 13, checks the kernel rules and renders a page. CI runs it on
+the arm64 artifact.
+
 The file-size ratchet is the one check that Cargo cannot express:
 
 ```bash

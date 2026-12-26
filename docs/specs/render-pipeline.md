@@ -42,15 +42,67 @@ Tests: `services/extractor/tests/render_escalation.rs`, `crates/eventing/tests/r
 
 - Commands arrive at least once. `render_id` is remembered in a key-value bucket for 24 hours, so a repeated command is acknowledged without a render.
 - The order is: publish the outcome, mark the id done, acknowledge. A storage or bus failure leaves the command unacknowledged. A malformed command is acknowledged and skipped.
-- Chromium starts once per process. Each job has a fresh browser context, which is closed however the job ends.
-- The target, every redirect and every other HTTP request of the page pass the policy of `safe-url-routing.md` first. One violation fails the job as `policy_blocked`, with no completion event. A loopback target is refused in the deployed binary too.
+- Chromium starts once per process, with its own sandbox on. Each job has a fresh browser context, which is closed however the job ends, `total_timeout` included. When Chromium does not close it within 5 seconds, the worker ends Chromium.
+- Without a working Chromium the worker exits with an error after the job that found out. The other jobs stay on the queue for the next process.
 - Image, font and media requests are denied and counted.
-- Planned: denial of WebSocket connections and downloads. The worker neither blocks nor counts them today, and the address policy does not see a WebSocket connection.
-- The page gets one navigation and 750 ms to settle. Navigation time, total time and DOM size are limited by the command. A DOM above the limit is `size_limit`, and no bytes are stored.
-- Planned: `navigation_failed`. The worker does not report it; a navigation error leads to the DOM that Chromium shows.
+- Connections for a WebSocket and downloads are denied and counted with them.
+- Chromium opens the URL of the command as it is. It does not turn `http` into `https`.
+- The page gets one navigation and 750 ms to settle. Navigation time, total time and DOM size are limited by the command. A DOM above the limit is `size_limit`, and no bytes are stored. The same class ends a job that receives more than 64 MiB.
+- A page that cannot be loaded is `navigation_failed`. An address that answers with a download never loads and ends as `navigation_timeout`.
 - The DOM is stored as `text/html` under the owner `ratatoskr-browser-worker`.
 
-Tests: `services/browser-worker/tests/renderer.rs`, `services/browser-worker/tests/transport.rs`.
+Tests: `services/browser-worker/tests/renderer.rs`, `services/browser-worker/tests/egress.rs`, `services/browser-worker/tests/transport.rs`.
+
+## Network of a page
+
+- A filtering proxy inside the worker is the only way from a page to a network. It listens on a random port of `127.0.0.1`. Chromium sends everything to it, loopback destinations included, and resolves no name itself.
+- For each connection the proxy applies the scheme and port rules of `safe-url-routing.md`, resolves the name once, checks every address of the answer, and connects to exactly those addresses. A DNS answer that changes later has no effect.
+- So it does not matter what asks: the page, a redirect, a frame, a popup, a worker, a WebSocket or a preconnect. No connection is made to a forbidden destination, and each attempt is counted with the blocked requests.
+- The job is `policy_blocked`, with no completion event, when that destination is the target, a redirect of it, or the page that the main frame ends on. A loaded page that asks for a forbidden destination beside that is a result: it holds nothing from there. A name that does not resolve fails only its own request.
+- A tunnel is carried when its first message is a TLS `ClientHello` that offers HTTP/2. Chromium offers it for pages and resources and never for a connection that it opens for a WebSocket. Every other tunnel is closed before its destination is contacted, and counted.
+- The proxy serves while a job runs. The end of the job closes all its connections.
+- WebRTC may use no UDP outside a proxy, and QUIC is off. WebTransport does not work behind a proxy.
+- The traffic of Chromium itself goes to a port that serves nothing.
+- A server that supports WebSockets inside HTTP/2 (RFC 8441) can get one in a connection that Chromium already has to it. The proxy cannot see that. Such a WebSocket reaches only that server, whose address was checked, counts toward the 64 MiB, and ends with the job.
+- Limits of this barrier: it holds as long as Chromium keeps to its proxy setting. A page that takes over the browser process can open its own connections. The kernel rules of the next section are for that case.
+
+Tests: `services/browser-worker/tests/egress.rs`, `services/browser-worker/src/egress/tests.rs`, `services/browser-worker/src/client_hello.rs`.
+
+## Service unit and kernel rules
+
+`deploy/systemd/ratatoskr-browser-worker.service` runs the worker as its own user, `ratatoskr-browser-worker`. `deploy/nftables/ratatoskr-browser-worker.nft` says what that user may connect to, whichever process of it asks. The unit loads the rules as root before each start, and does not start without them.
+
+| Destination of the user | Rule |
+|---|---|
+| port 53, any address | allowed: the resolver can be on loopback or in the home network |
+| `127.0.0.1:4222` | allowed: the broker |
+| `127.0.0.1`, ports 32768 to 60999 | allowed: the proxy and the control connection of Chromium get random ports from there |
+| every other loopback port, and every address of the host itself | refused |
+| private, link-local, shared (`100.64.0.0/10`), reserved and multicast addresses | refused |
+| IPv6 | refused, and the unit has no IPv6 sockets |
+| other addresses, TCP ports 80 and 443 | allowed |
+| everything else | refused |
+
+- The two barriers have different tasks. The proxy knows the job, the name and the protocol, and holds against a page. The kernel knows only the user, the address and the port, and holds against a process that ignores the proxy.
+- The broker and a forbidden service can both be on `127.0.0.1`, so the kernel rule is about ports. `IPAddressDeny=` of systemd has no ports, and does nothing without a word when the kernel cannot do it.
+- A computer of the home network can have a public IPv6 address, which no rule can tell from the internet. That is why the worker has no IPv6. A site with only IPv6 addresses cannot be rendered.
+- What stays open to a page that takes over Chromium: the resolver, any service that listens on `127.0.0.1` in the random range, and the login of the broker with the narrow rights of the worker.
+- `nft flush ruleset` and a reload of `nftables.service` remove the rules until the worker starts again. A stop or a restart of `nftables.service` does the same to the worker.
+
+The unit has the hardening of the extractor, except for what the sandbox and the JavaScript engine of Chromium need:
+
+| Setting | Reason |
+|---|---|
+| no `MemoryDenyWriteExecute=` | the engine compiles to memory that it runs |
+| `RestrictNamespaces=user pid net` | Chromium locks up its renderers in these kinds of namespaces |
+| `SystemCallFilter=` with `chroot` | a renderer loses the file system with it |
+| `HOME` and the XDG directories in the private `/tmp` | Chromium writes there |
+
+`NoNewPrivileges=yes` stays, because this sandbox needs no setuid helper. The kernel must allow unprivileged user namespaces, as Debian does. `--no-sandbox` is never the answer to a failed start.
+
+On SIGTERM the worker ends the render in progress and exits with success. The log has one line for each render, with its id and its result and without its URL.
+
+Tests: `tools/check-browser-unit.sh`, which CI runs on `linux/arm64` with Debian 13 and its Chromium.
 
 ## Recycling
 
