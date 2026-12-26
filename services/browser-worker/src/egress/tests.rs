@@ -123,6 +123,7 @@ async fn every_spelling_of_a_forbidden_address_is_refused() {
         "169.254.169.254",
         "[fe80::1]",
         "[fd00::1]",
+        "[2606:4700:4700::1111]",
         "localhost",
     ] {
         for request in [

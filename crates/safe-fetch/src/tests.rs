@@ -481,6 +481,23 @@ async fn pacing_never_extends_operation_deadline() {
     );
 }
 
+#[tokio::test]
+async fn an_ipv6_literal_is_denied_before_the_network() -> Result<(), Box<dyn std::error::Error>> {
+    let root = TemporaryBlobRoot::create().await?;
+    let config = ExtractorConfig::built_in(root.path()).fetch;
+    let fetcher = SafeFetcher::new(config, root.path())?;
+
+    let result = fetcher
+        .fetch(FetchRequest::new("http://[2606:4700:4700::1111]/"))
+        .await;
+
+    assert!(
+        matches!(result, Err(super::SafeFetchError::AddressPolicy)),
+        "{result:?}"
+    );
+    Ok(())
+}
+
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).expect("a test duration fits in u64")
 }

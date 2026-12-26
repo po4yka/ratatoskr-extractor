@@ -191,4 +191,5 @@ created later, no restart is necessary.
 
 The unit intentionally does not use `IPAddressDeny=any`: public HTTP egress is the extractor's job.
 The resolver and every redirect hop enforce the SSRF policy. Host firewall policy remains a separate
-deployment check.
+deployment check. The unit has no IPv6 sockets, so the host needs a name server with an IPv4
+address in `/etc/resolv.conf`; the local stub of systemd-resolved is one.

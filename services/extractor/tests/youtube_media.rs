@@ -403,10 +403,10 @@ fn tempfile_dir() -> std::path::PathBuf {
 
 #[tokio::test]
 async fn runner_builds_the_confined_argv_contract() -> Result<(), Box<dyn std::error::Error>> {
-    // Arg positions follow the documented template: 1 --no-playlist, 2 --no-part, 3 -f,
-    // 4 format, 5 -o, 6 output path, 7 url. The script records argv and materializes media.
+    // Arg positions follow the documented template: 1 --no-playlist, 2 --no-part,
+    // 3 --force-ipv4, 4 -f, 5 format, 6 -o, 7 output path, 8 url. The script records argv and materializes media.
     let script =
-        fixture_script("printf '%s\\n' \"$@\" > \"$PWD/args.txt\"\nprintf 'MEDIABYTES' > \"$6\"\n")
+        fixture_script("printf '%s\\n' \"$@\" > \"$PWD/args.txt\"\nprintf 'MEDIABYTES' > \"$7\"\n")
             .await?;
     let working = tempfile_dir();
     tokio::fs::create_dir_all(&working).await?;
@@ -422,6 +422,7 @@ async fn runner_builds_the_confined_argv_contract() -> Result<(), Box<dyn std::e
     let args = tokio::fs::read_to_string(working.join("args.txt")).await?;
     let lines: Vec<&str> = args.lines().collect();
     assert_eq!(lines.first(), Some(&"--no-playlist"));
+    assert!(lines.contains(&"--force-ipv4"));
     assert!(lines.contains(&"-f"));
     assert!(
         lines.iter().any(|l| l.contains("height<=1080")),

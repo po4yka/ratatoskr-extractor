@@ -44,7 +44,9 @@ ProtectProc=invisible
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# No IPv6: a computer of the home network can have a public IPv6 address, which looks like the
+# internet. The address policy of the extractor refuses it too.
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
