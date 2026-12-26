@@ -1,7 +1,9 @@
 //! The first bytes of a tunnel tell ordinary HTTPS from a `WebSocket`.
 //!
 //! A tunnel is opaque after its first message. In that message, the TLS `ClientHello`, Chromium
-//! offers HTTP/2 for a page or a resource, but never for a `WebSocket`, which needs HTTP/1.1.
+//! offers HTTP/2 for a page or a resource, but never for a connection that it opens for a
+//! `WebSocket`, which needs HTTP/1.1. A `WebSocket` inside an HTTP/2 connection that is already open
+//! (RFC 8441) cannot be seen here. It reaches only the server of that connection.
 
 /// The longest first message that is looked at: one TLS record.
 const MAX_RECORD: usize = 5 + 16_384;

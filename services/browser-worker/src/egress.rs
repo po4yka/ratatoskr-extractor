@@ -159,7 +159,7 @@ impl Job {
         self.traffic.received.load(Ordering::Relaxed) > MAX_JOB_BYTES
     }
 
-    /// Tunnels that were refused because they carry no ordinary HTTPS.
+    /// Destinations that the policy forbids, and tunnels that carry no ordinary HTTPS.
     pub(crate) fn refused(&self) -> u64 {
         self.traffic.refused.load(Ordering::Relaxed)
     }
@@ -266,6 +266,7 @@ async fn answer(gate: Arc<Gate>, request: Request<Incoming>) -> Result<Response<
     };
     if served.as_ref().err() == Some(&Refusal::Policy) {
         job.violated.store(true, Ordering::Relaxed);
+        job.refused.fetch_add(1, Ordering::Relaxed);
     }
     served
 }
@@ -384,8 +385,8 @@ async fn tunnel(
 
 /// Carries a tunnel whose first bytes are those of an ordinary HTTPS connection.
 ///
-/// The destination is contacted only after that. A `WebSocket`, with or without TLS, and any other
-/// protocol ends here.
+/// The destination is contacted only after that. A connection for a `WebSocket`, with or without TLS,
+/// and any other protocol ends here.
 async fn carry(
     mut chromium: TokioIo<hyper::upgrade::Upgraded>,
     addresses: &[SocketAddr],
