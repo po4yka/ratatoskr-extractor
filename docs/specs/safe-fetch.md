@@ -37,7 +37,7 @@ The one bounded path that retrieves a URL and stores its bytes under an extracto
 
 - Retried: a transport failure, which includes a connect timeout and a TLS error, and the statuses 408, 429, 500, 502, 503 and 504.
 - Never retried: a policy denial, a DNS failure, a timeout, a body limit, an unsupported or malformed encoding, and an artifact failure.
-- The delay has full jitter up to 100 ms, doubled for each retry, and is at least `Retry-After` when the server sends a valid one. It never passes the operation deadline.
+- The delay has full jitter up to 100 ms, doubled for each retry, and is at least `Retry-After` when the server sends a valid one. It never passes the operation deadline. `read` does not wait for a `Retry-After` beyond that deadline and returns the answer of the server; `fetch` ends as a timeout.
 - One retry count covers the whole operation, redirects included.
 
 ## Admission and pacing

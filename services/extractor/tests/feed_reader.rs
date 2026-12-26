@@ -107,6 +107,7 @@ async fn a_feed_becomes_entries_and_nothing_is_stored() -> TestResult {
                 "format": "rss",
                 "title": "T",
                 "site_url": "https://example.org/",
+                "moved_permanently": false,
             },
             "validators": {"etag": "W/\"v1\""},
             "entries": [{
@@ -305,5 +306,100 @@ async fn a_fifth_read_and_a_stopping_process_answer_busy() -> TestResult {
     shutdown.shutdown().await;
     assert_eq!(fixture.read(&request).await?, busy);
     assert_eq!(fixture.server.request_count(), 4);
+    Ok(())
+}
+
+fn with(response: ScriptedResponse, name: header::HeaderName, value: &str) -> ScriptedResponse {
+    response.with_header(
+        name,
+        HeaderValue::from_str(value).unwrap_or(HeaderValue::from_static("")),
+    )
+}
+
+#[tokio::test]
+async fn only_permanent_redirects_say_that_the_feed_moved() -> TestResult {
+    let hop = |status, target: &str| ScriptedResponse::redirect(target).with_status(status);
+    let (moved, permanent) = (
+        StatusCode::MOVED_PERMANENTLY,
+        StatusCode::PERMANENT_REDIRECT,
+    );
+    let fixture = Fixture::new(vec![
+        hop(moved, "/b"),
+        hop(permanent, "/c"),
+        body(FEED),
+        hop(moved, "/b"),
+        hop(StatusCode::FOUND, "/c"),
+        body(FEED),
+        body(FEED),
+    ])
+    .await?;
+    for (path, end, expected) in [("/a", "/c", true), ("/a", "/c", false), ("/a", "/a", false)] {
+        let (_, answer) = fixture.read(&json!({"url": fixture.uri(path)})).await?;
+        assert_eq!(answer["feed"]["moved_permanently"], json!(expected));
+        assert_eq!(answer["feed"]["url"], json!(fixture.uri(end)));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_says_when_to_read_again() -> TestResult {
+    let ttl = FEED.replace("<title>T</title>", "<title>T</title><ttl>60</ttl>");
+    let cached = |response, value: &str| with(response, header::CACHE_CONTROL, value);
+    let unchanged = || ScriptedResponse::chunks([]).with_status(StatusCode::NOT_MODIFIED);
+    let fixture = Fixture::new(vec![
+        cached(body(&ttl), "public, max-age=7200"),
+        cached(body(&ttl), "max-age=\"60\""),
+        cached(body(FEED), "Max-Age=9999999999"),
+        cached(body(FEED), "max-age=0"),
+        cached(unchanged(), "private,max-age=900"),
+        unchanged(),
+    ])
+    .await?;
+    for expected in [
+        json!(7_200),
+        json!(3_600),
+        json!(604_800),
+        Value::Null,
+        json!(900),
+        Value::Null,
+    ] {
+        let request = json!({"url": fixture.uri("/feed"), "etag": "\"v1\""});
+        let (_, answer) = fixture.read(&request).await?;
+        assert_eq!(answer["refresh_hint_seconds"], expected, "{answer}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_asks_to_wait_is_not_asked_again() -> TestResult {
+    let refused = |value: &str| {
+        let response = ScriptedResponse::chunks([]).with_status(StatusCode::TOO_MANY_REQUESTS);
+        with(response, header::RETRY_AFTER, value)
+    };
+    let fixture = Fixture::new(vec![
+        refused("3600"),
+        refused("99999999999"),
+        refused("Fri, 01 Jan 2100 00:00:00 GMT"),
+        with(
+            ScriptedResponse::chunks([]).with_status(StatusCode::NOT_FOUND),
+            header::RETRY_AFTER,
+            "later",
+        ),
+    ])
+    .await?;
+    let started = std::time::Instant::now();
+    for (status, expected) in [
+        (429, json!(3_600)),
+        (429, json!(604_800)),
+        (429, json!(604_800)),
+        (404, Value::Null),
+    ] {
+        let (_, answer) = fixture.read(&json!({"url": fixture.uri("/feed")})).await?;
+        assert_eq!(answer["class"], "http_status", "{answer}");
+        assert_eq!(answer["status"], status);
+        assert_eq!(answer["retry_after_seconds"], expected);
+    }
+    assert_eq!(fixture.server.request_count(), 4);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
     Ok(())
 }

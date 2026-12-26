@@ -83,7 +83,7 @@ async fn current_validators_end_the_read_without_a_body() -> Result<(), Box<dyn 
         .read_inner(request(server.uri("/feed"), Some("\"one\"")), false)
         .await?;
     assert!(
-        matches!(&outcome, ReadOutcome::NotModified(kept) if kept.etag.as_deref() == Some("\"one\"")),
+        matches!(&outcome, ReadOutcome::NotModified { validators: kept, .. } if kept.etag.as_deref() == Some("\"one\"")),
         "got {outcome:?}"
     );
     let sent = server.requests().await;

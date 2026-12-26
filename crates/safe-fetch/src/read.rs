@@ -7,7 +7,8 @@ use url::Url;
 
 use crate::body::open_body;
 use crate::observations::record_success;
-use crate::{SafeFetchError, SafeFetcher, response_header, within_total_deadline};
+use crate::retry::retry_after_at;
+use crate::{LongWait, SafeFetchError, SafeFetcher, response_header, within_total_deadline};
 
 /// `ETag` and `Last-Modified` of an earlier answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,7 +34,19 @@ pub enum ReadOutcome {
     /// The server sent a body.
     Body(ReadBody),
     /// The validators of the request are still current.
-    NotModified(Validators),
+    NotModified {
+        /// Validators for the next read.
+        validators: Validators,
+        /// `max-age` of `Cache-Control`, in seconds.
+        max_age: Option<u64>,
+    },
+    /// The final status is not a success.
+    Refused {
+        /// HTTP status code.
+        status: u16,
+        /// `Retry-After`, in seconds from now.
+        retry_after: Option<u64>,
+    },
 }
 
 /// A complete decoded body with the facts that its parser needs.
@@ -47,6 +60,22 @@ pub struct ReadBody {
     pub content_type: Option<String>,
     /// Validators for the next read.
     pub validators: Validators,
+    /// `max-age` of `Cache-Control`, in seconds.
+    pub max_age: Option<u64>,
+    /// Every redirect on the way was permanent, and there was at least one.
+    pub moved_permanently: bool,
+}
+
+/// The first readable `max-age` of the `Cache-Control` headers.
+fn max_age(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get_all(reqwest::header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|directive| directive.split_once('='))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("max-age"))
+        .and_then(|(_, seconds)| seconds.trim().trim_matches('"').parse().ok())
 }
 
 impl Validators {
@@ -83,7 +112,8 @@ impl SafeFetcher {
     /// Fetches one untrusted URL into memory and stores nothing.
     ///
     /// The network policy, the limits, the retries and the pacing are those of
-    /// [`fetch`](Self::fetch).
+    /// [`fetch`](Self::fetch). Only a server that asks to wait longer than this operation may last
+    /// is not waited for: its answer is the outcome.
     ///
     /// # Errors
     ///
@@ -98,24 +128,37 @@ impl SafeFetcher {
         enforce_literal_policy: bool,
     ) -> Result<ReadOutcome, SafeFetchError> {
         let exchange = self
-            .exchange(&request.url, &request.validators, enforce_literal_policy)
+            .exchange(
+                &request.url,
+                &request.validators,
+                enforce_literal_policy,
+                LongWait::Answer,
+            )
             .await?;
-        let answered = Validators::of(exchange.response.headers());
+        let headers = exchange.response.headers();
+        let answered = Validators::of(headers);
+        let max_age = max_age(headers);
         if exchange.response.status() == reqwest::StatusCode::NOT_MODIFIED {
             if request.validators.is_empty() {
                 return Err(SafeFetchError::CacheIntegrity);
             }
-            return Ok(ReadOutcome::NotModified(Validators {
-                etag: answered.etag.or(request.validators.etag),
-                last_modified: answered.last_modified.or(request.validators.last_modified),
-            }));
+            return Ok(ReadOutcome::NotModified {
+                validators: Validators {
+                    etag: answered.etag.or(request.validators.etag),
+                    last_modified: answered.last_modified.or(request.validators.last_modified),
+                },
+                max_age,
+            });
         }
         if !exchange.response.status().is_success() {
-            return Err(SafeFetchError::RemoteStatus {
+            return Ok(ReadOutcome::Refused {
                 status: exchange.response.status().as_u16(),
+                retry_after: retry_after_at(headers, std::time::SystemTime::now())
+                    .map(|wait| wait.as_secs()),
             });
         }
         let final_url = exchange.response.url().clone();
+        let moved_permanently = exchange.context.moved_permanently;
         let content_type =
             response_header(exchange.response.headers(), reqwest::header::CONTENT_TYPE);
         let started = exchange.context.started;
@@ -139,6 +182,8 @@ impl SafeFetcher {
             final_url,
             content_type,
             validators: answered,
+            max_age,
+            moved_permanently,
         }))
     }
 }

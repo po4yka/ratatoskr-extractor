@@ -478,3 +478,135 @@ fn anything_else_is_not_a_feed() {
         Err(FeedError::NotAFeed)
     );
 }
+
+/// Runs `work` and fails when it takes far longer than any document of this size may.
+fn quickly<T>(name: &str, work: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let result = work();
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 10, "{name} took {elapsed:?}");
+    result
+}
+
+#[test]
+fn a_long_base_costs_nothing_and_is_dropped() {
+    let long = format!("https://base.example/{}/", "a".repeat(1_024 * 1_024));
+    let items = repeated(2_000, |index| format!("<item><link>{index}</link></item>"));
+    let source = format!("<rss xml:base=\"{long}\"><channel>{items}</channel></rss>");
+    let parsed = quickly("a long base", || feed(&source));
+    assert_eq!(parsed.entries.len(), MAX_ENTRIES);
+    assert_eq!(parsed.entries[0].url, "https://example.org/news/0");
+
+    let empty = "<a/>".repeat(500_000);
+    let source = format!("<rss xml:base=\"{long}\"><channel>{empty}</channel></rss>");
+    quickly("elements below a long base", || feed(&source));
+
+    // Each base is short, and together they are not.
+    let step = "b".repeat(1_500);
+    let nested = feed(&format!(
+        "<rss xml:base=\"https://base.example/{step}/\"><channel xml:base=\"{step}/\">\
+         <item><link>1</link></item></channel></rss>"
+    ));
+    assert_eq!(
+        urls(&nested),
+        [format!("https://base.example/{step}/1").as_str()]
+    );
+}
+
+#[test]
+fn many_bases_cost_little() {
+    let outer = format!("https://base.example/{}/", "a".repeat(2_000));
+    let bases = "<a xml:base=\"b\"></a>".repeat(400_000);
+    let source = format!("<rss xml:base=\"{outer}\"><channel>{bases}</channel></rss>");
+    quickly("bases that no link needs", || feed(&source));
+}
+
+#[test]
+fn a_page_with_a_long_base_or_many_links_costs_little() {
+    let link = |index| format!("<link rel=alternate type=text/rss+xml href=/{index}>");
+    let long = "a".repeat(1_024 * 1_024);
+    let page = format!(
+        "<!doctype html><base href=https://base.example/{long}/>{}",
+        repeated(5_000, link)
+    );
+    let found = quickly("a page with a long base", || read(&page));
+    let Ok(FeedDocument::Links(links)) = found else {
+        panic!("expected links, got {found:?}");
+    };
+    assert_eq!(links[0].url, "https://example.org/0");
+
+    let same = "<link rel=alternate type=text/rss+xml href=/a>".repeat(20_000);
+    let found = quickly("a page that repeats one feed", || read(&same));
+    assert!(matches!(found, Ok(FeedDocument::Links(links)) if links.len() == 1));
+}
+
+#[test]
+fn a_feed_without_its_end_is_truncated() {
+    let item = "<item><link>https://example.org/1</link></item>";
+    for cut in [
+        format!("<rss><channel>{item}"),
+        format!("<rss><channel>{item}</channel>"),
+        format!("<rss><channel>{item}<item>"),
+    ] {
+        let feed = feed(&cut);
+        assert_eq!(urls(&feed), ["https://example.org/1"], "{cut}");
+        assert!(feed.truncated, "{cut}");
+    }
+    let whole = feed(&format!("<rss><channel>{item}</channel></rss>\n<junk <"));
+    assert_eq!(whole.entries.len(), 1);
+    assert!(!whole.truncated, "nothing follows the end of the feed");
+}
+
+#[test]
+fn one_wrong_json_entry_does_not_cost_the_others() {
+    let feed = feed(
+        r#"{"version":"https://jsonfeed.org/version/1.1","title":5,"items":[
+            {"id":"a","url":"/a"}, {"url":5}, 7, null, [1], {"id":{"x":[1]},"url":"/b","title":[]},
+            {"id":"https://example.org/c","url":null}]}"#,
+    );
+    assert_eq!(
+        urls(&feed),
+        [
+            "https://example.org/a",
+            "https://example.org/b",
+            "https://example.org/c"
+        ]
+    );
+    assert_eq!(feed.skipped, 4);
+    assert!(!feed.truncated);
+}
+
+#[test]
+fn a_feed_says_how_often_it_may_be_read() {
+    let hint = |fields: &str| feed(&rss(fields)).refresh_hint_seconds;
+    let daily = "<sy:updatePeriod> daily </sy:updatePeriod>";
+    assert_eq!(hint("<ttl>60</ttl>"), Some(3_600));
+    assert_eq!(hint(daily), Some(86_400));
+    assert_eq!(
+        hint(&format!(
+            "{daily}<sy:updateFrequency>4</sy:updateFrequency>"
+        )),
+        Some(21_600)
+    );
+    assert_eq!(hint(&format!("<ttl>60</ttl>{daily}")), Some(86_400));
+    for nonsense in [
+        "",
+        "<ttl>0</ttl>",
+        "<ttl>-5</ttl>",
+        "<ttl>soon</ttl>",
+        "<sy:updatePeriod>often</sy:updatePeriod>",
+        "<sy:updateFrequency>4</sy:updateFrequency>",
+        "<item><link>/1</link><ttl>60</ttl></item>",
+    ] {
+        assert_eq!(hint(nonsense), None, "{nonsense}");
+    }
+    // A wrong frequency leaves the period.
+    assert_eq!(
+        hint(&format!(
+            "{daily}<sy:updateFrequency>0</sy:updateFrequency>"
+        )),
+        Some(86_400)
+    );
+    // The caller bounds nothing, so the parser does.
+    assert_eq!(hint("<ttl>18446744073709551615</ttl>"), Some(604_800));
+}

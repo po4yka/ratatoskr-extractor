@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use extractor_url_routing::{RoutingPolicy, normalize};
 use sha2::{Digest as _, Sha256};
@@ -20,6 +21,7 @@ pub(crate) struct RawFeed {
     pub(crate) entries: Vec<RawEntry>,
     /// The document goes on after the last entry, but nothing more was read.
     pub(crate) incomplete: bool,
+    pub(crate) refresh_seconds: Option<u64>,
 }
 
 /// One entry with the text of its fields. References are decoded, and titles hold no markup.
@@ -38,19 +40,26 @@ pub(crate) struct RawEntry {
 #[derive(Debug, Clone)]
 pub(crate) struct RawLink {
     pub(crate) href: String,
-    pub(crate) base: Option<Url>,
+    pub(crate) base: Option<Arc<Url>>,
+}
+
+/// Resolves a reference. Nothing that is longer than an address may be has a use or a cost.
+pub(crate) fn join(reference: &str, base: &Url) -> Option<Url> {
+    if reference.len() > MAX_URL_BYTES {
+        return None;
+    }
+    let resolved = base.join(reference).ok()?;
+    (resolved.as_str().len() <= MAX_URL_BYTES).then_some(resolved)
 }
 
 /// Resolves an address of the document. `None` means that nobody could fetch it.
 pub(crate) fn absolute(href: &str, base: &Url) -> Option<String> {
     let href = href.trim();
-    if href.is_empty() || href.len() > MAX_URL_BYTES {
+    if href.is_empty() {
         return None;
     }
-    let resolved = base.join(href).ok()?;
-    let usable =
-        resolved.as_str().len() <= MAX_URL_BYTES && normalized(resolved.as_str()).is_some();
-    usable.then(|| resolved.into())
+    let resolved = join(href, base)?;
+    normalized(resolved.as_str()).map(|_| resolved.into())
 }
 
 fn normalized(address: &str) -> Option<String> {
@@ -64,7 +73,7 @@ pub(crate) fn finish(raw: RawFeed, format: FeedFormat, address: &Url) -> Feed {
     let site_url = raw
         .site
         .as_ref()
-        .and_then(|link| absolute(&link.href, link.base.as_ref().unwrap_or(address)));
+        .and_then(|link| absolute(&link.href, link.base.as_deref().unwrap_or(address)));
     // Atom resolves against the document. RSS has no rule, and its authors write addresses for the
     // site, which can have another host than the feed.
     let default_base = match (format, &site_url) {
@@ -107,6 +116,7 @@ pub(crate) fn finish(raw: RawFeed, format: FeedFormat, address: &Url) -> Feed {
         entries,
         truncated,
         skipped,
+        refresh_hint_seconds: raw.refresh_seconds,
     }
 }
 
@@ -114,7 +124,7 @@ fn entry_url(entry: &RawEntry, default_base: &Url) -> Option<String> {
     let link = entry
         .link
         .as_ref()
-        .and_then(|link| absolute(&link.href, link.base.as_ref().unwrap_or(default_base)));
+        .and_then(|link| absolute(&link.href, link.base.as_deref().unwrap_or(default_base)));
     link.or_else(|| {
         // Only an absolute address: a relative one would be a guess.
         let id = entry.id.as_deref().filter(|_| entry.id_is_link)?;

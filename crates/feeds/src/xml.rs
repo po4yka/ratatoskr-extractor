@@ -1,11 +1,13 @@
 //! RSS and Atom, read as a stream of events. No tree is built and no entity is expanded.
 
+use std::sync::Arc;
+
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use url::Url;
 
-use crate::entries::{MAX_RAW_ENTRIES, RawEntry, RawFeed, RawLink};
-use crate::{FeedError, FeedFormat, MAX_DEPTH, text};
+use crate::entries::{MAX_RAW_ENTRIES, RawEntry, RawFeed, RawLink, join};
+use crate::{FeedError, FeedFormat, MAX_DEPTH, MAX_REFRESH_SECONDS, MAX_URL_BYTES, text};
 
 /// Bytes kept of one text field. The rest is not looked at.
 const MAX_FIELD_BYTES: usize = 16 * 1_024;
@@ -23,7 +25,13 @@ pub(crate) fn parse(
     let mut scan: Option<Scan<'_>> = None;
     loop {
         let event = match reader.read_event() {
-            Ok(Event::Eof) => break,
+            Ok(Event::Eof) => {
+                // The root element is still open, so entries can be missing.
+                if let Some(scan) = &mut scan {
+                    scan.raw.incomplete = true;
+                }
+                break;
+            }
             Ok(event) => event,
             Err(_) => {
                 // What was read before the damage is still good.
@@ -40,7 +48,8 @@ pub(crate) fn parse(
         }
         if let Some(scan) = &mut scan {
             scan.event(event)?;
-            if scan.raw.incomplete {
+            // Nothing after the root element belongs to the feed.
+            if scan.raw.incomplete || scan.open.is_empty() {
                 break;
             }
         } else if let Event::Start(root) | Event::Empty(root) = event {
@@ -53,10 +62,12 @@ pub(crate) fn parse(
     let Some(scan) = scan else {
         return Ok(None);
     };
-    if scan.raw.entries.is_empty() && (scan.raw.incomplete || !scan.open.is_empty()) {
+    if scan.raw.entries.is_empty() && scan.raw.incomplete {
         return Err(FeedError::Malformed);
     }
-    Ok(Some((scan.raw, scan.format)))
+    let mut raw = scan.raw;
+    raw.refresh_seconds = scan.refresh.seconds();
+    Ok(Some((raw, scan.format)))
 }
 
 fn declares_entities(declaration: &str) -> bool {
@@ -74,6 +85,49 @@ enum Field {
     Id,
     Published,
     Updated,
+    /// Minutes, in RSS.
+    TimeToLive,
+    UpdatePeriod,
+    UpdateFrequency,
+}
+
+/// What the feed says about its own changes.
+#[derive(Default)]
+struct Refresh {
+    time_to_live: Option<u64>,
+    period: Option<u64>,
+    frequency: Option<u64>,
+}
+
+impl Refresh {
+    fn store(&mut self, field: Field, text: &str) {
+        let text = text.trim();
+        let number = || text.parse().ok().filter(|number| *number > 0);
+        match field {
+            Field::TimeToLive => self.time_to_live = number(),
+            Field::UpdateFrequency => self.frequency = number(),
+            _ => {
+                self.period = match text {
+                    "hourly" => Some(3_600),
+                    "daily" => Some(86_400),
+                    // A longer period is above the limit of the answer anyway.
+                    "weekly" | "monthly" | "yearly" => Some(MAX_REFRESH_SECONDS),
+                    _ => None,
+                };
+            }
+        }
+    }
+
+    /// The longest wait that the feed asks for.
+    fn seconds(&self) -> Option<u64> {
+        let live = self.time_to_live.map(|minutes| minutes.saturating_mul(60));
+        let period = self
+            .period
+            .map(|period| period / self.frequency.unwrap_or(1));
+        live.max(period)
+            .filter(|seconds| *seconds > 0)
+            .map(|seconds| seconds.min(MAX_REFRESH_SECONDS))
+    }
 }
 
 /// How the text of a title is written.
@@ -86,7 +140,20 @@ enum Markup {
 /// An open element.
 struct Open {
     name: String,
-    base: Option<Url>,
+    /// Its `xml:base`, until a link needs it. Most elements hold no link, and to resolve each base
+    /// would cost much time in a hostile document.
+    declared_base: Option<String>,
+    base: Option<Arc<Url>>,
+}
+
+impl Open {
+    fn new(element: &BytesStart<'_>) -> Self {
+        Self {
+            name: element.name().as_ref().to_owned(),
+            declared_base: declared_base(element),
+            base: None,
+        }
+    }
 }
 
 /// The text of a field while its element is open.
@@ -109,6 +176,7 @@ struct Scan<'a> {
     entry: Option<(usize, RawEntry)>,
     /// The link that was found last names no page, so a page may still take its place.
     weak_link: bool,
+    refresh: Refresh,
     raw: RawFeed,
 }
 
@@ -125,7 +193,7 @@ impl<'a> Scan<'a> {
         } else {
             return None;
         };
-        let mut scan = Self {
+        Some(Self {
             address,
             format,
             prefix: if format == FeedFormat::Atom {
@@ -133,18 +201,13 @@ impl<'a> Scan<'a> {
             } else {
                 String::new()
             },
-            open: Vec::new(),
+            open: vec![Open::new(root)],
             capture: None,
             entry: None,
             weak_link: false,
+            refresh: Refresh::default(),
             raw: RawFeed::default(),
-        };
-        let base = scan.base(root);
-        scan.open.push(Open {
-            name: name.as_ref().to_owned(),
-            base,
-        });
-        Some(scan)
+        })
     }
 
     fn event(&mut self, event: Event<'_>) -> Result<(), FeedError> {
@@ -154,11 +217,7 @@ impl<'a> Scan<'a> {
                     return Err(FeedError::Unsafe);
                 }
                 self.element(&element);
-                let base = self.base(&element);
-                self.open.push(Open {
-                    name: element.name().as_ref().to_owned(),
-                    base,
-                });
+                self.open.push(Open::new(&element));
             }
             Event::Empty(element) => {
                 self.element(&element);
@@ -286,37 +345,42 @@ impl<'a> Scan<'a> {
         }
         let html =
             attribute(element, |name| name == "type").is_none_or(|kind| kind.contains("html"));
+        // The first page wins, and a page wins over another format.
+        let first = match &self.entry {
+            Some((_, entry)) if in_entry => entry.link.is_none(),
+            _ => self.raw.site.is_none(),
+        };
+        let better = html && self.weak_link;
+        if !(first || better) {
+            return;
+        }
+        self.weak_link = first && !html;
+        let outer = self.base();
+        let own = declared_base(element)
+            .and_then(|declared| join(&declared, outer.as_deref().unwrap_or(self.address)));
         let link = RawLink {
             href: href.to_owned(),
-            base: self.base(element),
+            base: own.map(Arc::new).or(outer),
         };
-        let place = match &mut self.entry {
-            Some((_, entry)) if in_entry => &mut entry.link,
-            _ => &mut self.raw.site,
-        };
-        // The first page wins, and a page wins over another format.
-        if place.is_none() {
-            *place = Some(link);
-            if !html {
-                self.weak_link = true;
-            }
-        } else if html && self.weak_link {
-            *place = Some(link);
-            self.weak_link = false;
+        match &mut self.entry {
+            Some((_, entry)) if in_entry => entry.link = Some(link),
+            _ => self.raw.site = Some(link),
         }
     }
 
-    /// The declared base of an element. `None` when the document declares none around it.
-    fn base(&self, element: &BytesStart<'_>) -> Option<Url> {
-        let outer = self.open.last().and_then(|open| open.base.as_ref());
-        match attribute(element, |name| name == "xml:base") {
-            Some(declared) => outer
-                .unwrap_or(self.address)
-                .join(declared.trim())
-                .ok()
-                .or_else(|| outer.cloned()),
-            None => outer.cloned(),
+    /// The base inside the open elements. `None` when the document declares none that is usable.
+    fn base(&mut self) -> Option<Arc<Url>> {
+        let mut base: Option<Arc<Url>> = None;
+        for open in &mut self.open {
+            if let Some(declared) = open.declared_base.take() {
+                let outer = base.as_deref().unwrap_or(self.address);
+                open.base = join(&declared, outer).map(Arc::new);
+            }
+            if open.base.is_some() {
+                base.clone_from(&open.base);
+            }
         }
+        base
     }
 
     /// Ends the capture and the entry whose elements are closed.
@@ -348,26 +412,35 @@ impl<'a> Scan<'a> {
         if text.trim().is_empty() {
             return;
         }
-        let link = |href| RawLink {
-            href,
-            base: self.open.last().and_then(|open| open.base.clone()),
-        };
-        // The first value of a field wins.
+        if capture.field == Field::Link {
+            let place = match &self.entry {
+                Some((_, entry)) => &entry.link,
+                None => &self.raw.site,
+            };
+            // The first value of a field wins.
+            if place.is_none() {
+                let link = Some(RawLink {
+                    href: text,
+                    base: self.base(),
+                });
+                match &mut self.entry {
+                    Some((_, entry)) => entry.link = link,
+                    None => self.raw.site = link,
+                }
+            }
+            return;
+        }
         let place = match (&mut self.entry, capture.field) {
-            (Some((_, entry)), Field::Link) => {
-                entry.link.get_or_insert(link(text));
-                return;
-            }
-            (None, Field::Link) => {
-                self.raw.site.get_or_insert(link(text));
-                return;
-            }
             (Some((_, entry)), Field::Title) => &mut entry.title,
             (Some((_, entry)), Field::Id) => &mut entry.id,
             (Some((_, entry)), Field::Published) => &mut entry.published,
             (Some((_, entry)), Field::Updated) => &mut entry.updated,
             (None, Field::Title) => &mut self.raw.title,
-            (None, _) => return,
+            (None, field @ (Field::TimeToLive | Field::UpdatePeriod | Field::UpdateFrequency)) => {
+                self.refresh.store(field, &text);
+                return;
+            }
+            _ => return,
         };
         place.get_or_insert(text);
     }
@@ -384,6 +457,9 @@ fn field(prefix: &str, local: &str, own: bool) -> Option<Field> {
         "updated" | "modified" if own => Some(Field::Updated),
         "date" | "issued" | "created" if dublin_core => Some(Field::Published),
         "modified" if dublin_core => Some(Field::Updated),
+        "ttl" if own => Some(Field::TimeToLive),
+        "updateperiod" if prefix == "sy:" => Some(Field::UpdatePeriod),
+        "updatefrequency" if prefix == "sy:" => Some(Field::UpdateFrequency),
         "published" if prefix == "atom:" => Some(Field::Published),
         "updated" if prefix == "atom:" => Some(Field::Updated),
         _ => None,
@@ -394,6 +470,13 @@ fn field(prefix: &str, local: &str, own: bool) -> Option<Field> {
 fn split(name: &str) -> (&str, &str) {
     let start = name.find(':').map_or(0, |colon| colon + 1);
     name.split_at(start)
+}
+
+/// The `xml:base` of an element. One that is too long for an address is dropped.
+fn declared_base(element: &BytesStart<'_>) -> Option<String> {
+    let declared = attribute(element, |name| name == "xml:base")?;
+    let declared = declared.trim();
+    (declared.len() <= MAX_URL_BYTES).then(|| declared.to_owned())
 }
 
 /// The decoded value of the first attribute that `wanted` accepts.

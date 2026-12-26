@@ -23,6 +23,8 @@ pub const MAX_LINKS: usize = 10;
 pub const MAX_TITLE_CHARS: usize = 300;
 /// Bytes of an address.
 pub const MAX_URL_BYTES: usize = 2_048;
+/// Seconds between two reads that a feed can ask for: 7 days.
+pub const MAX_REFRESH_SECONDS: u64 = 604_800;
 /// Open elements of an XML document.
 pub const MAX_DEPTH: usize = 256;
 
@@ -73,6 +75,8 @@ pub struct Feed {
     pub truncated: bool,
     /// Entries left out because they have no usable link.
     pub skipped: usize,
+    /// Seconds that the feed asks its readers to wait, from 1 to [`MAX_REFRESH_SECONDS`].
+    pub refresh_hint_seconds: Option<u64>,
 }
 
 /// A feed that a web page names.

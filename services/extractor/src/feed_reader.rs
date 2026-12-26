@@ -11,7 +11,9 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
-use extractor_feeds::{FeedDocument, FeedEntry, FeedError, FeedFormat, FeedLink};
+use extractor_feeds::{
+    FeedDocument, FeedEntry, FeedError, FeedFormat, FeedLink, MAX_REFRESH_SECONDS,
+};
 use extractor_safe_fetch::{ReadOutcome, ReadRequest, SafeFetchError, SafeFetcher, Validators};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -27,6 +29,8 @@ const MAX_REQUEST_BYTES: usize = 16 * 1_024;
 const MAX_FEED_BYTES: u64 = 8 * 1_024 * 1_024;
 /// Bytes of an `ETag` or a `Last-Modified`.
 const MAX_VALIDATOR_BYTES: usize = 1_024;
+/// The longest wait that `Retry-After` can ask the caller for: 7 days.
+const MAX_RETRY_AFTER_SECONDS: u64 = 604_800;
 /// Reads in progress. Each can hold a whole feed in memory twice.
 const MAX_PARALLEL_READS: usize = 4;
 
@@ -75,9 +79,13 @@ enum Answer {
         entries: Vec<FeedEntry>,
         truncated: bool,
         skipped: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refresh_hint_seconds: Option<u64>,
     },
     NotModified {
         validators: SentValidators,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refresh_hint_seconds: Option<u64>,
     },
     FeedsFound {
         feeds: Vec<FeedLink>,
@@ -93,6 +101,7 @@ struct FeedHead {
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     site_url: Option<String>,
+    moved_permanently: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -108,6 +117,8 @@ struct Failure {
     class: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_seconds: Option<u64>,
 }
 
 /// The call itself was refused, before or without a read.
@@ -135,6 +146,7 @@ impl Answer {
         Self::Failed(Failure {
             class,
             status: None,
+            retry_after_seconds: None,
         })
     }
 
@@ -239,16 +251,31 @@ impl FeedReader {
             .await;
         let body = match outcome {
             Ok(ReadOutcome::Body(body)) => body,
-            Ok(ReadOutcome::NotModified(validators)) => {
+            Ok(ReadOutcome::NotModified {
+                validators,
+                max_age,
+            }) => {
                 return Ok(Answer::NotModified {
                     validators: validators.into(),
+                    refresh_hint_seconds: refresh_hint(max_age, None),
                 });
+            }
+            Ok(ReadOutcome::Refused {
+                status,
+                retry_after,
+            }) => {
+                return Ok(Answer::Failed(Failure {
+                    class: "http_status",
+                    status: Some(status),
+                    retry_after_seconds: retry_after.map(|wait| wait.min(MAX_RETRY_AFTER_SECONDS)),
+                }));
             }
             Err(SafeFetchError::Overloaded) => return Err(Refusal::Busy),
             Err(error) => return Ok(fetch_failure(&error)),
         };
         let url = body.final_url.to_string();
         let validators = body.validators.into();
+        let (max_age, moved_permanently) = (body.max_age, body.moved_permanently);
         // A caller that went away does not stop the parser, so the parser holds the permit.
         let parsed = tokio::task::spawn_blocking(move || {
             let _read = read;
@@ -262,11 +289,13 @@ impl FeedReader {
                     format: feed.format,
                     title: feed.title,
                     site_url: feed.site_url,
+                    moved_permanently,
                 },
                 validators,
                 entries: feed.entries,
                 truncated: feed.truncated,
                 skipped: feed.skipped,
+                refresh_hint_seconds: refresh_hint(max_age, feed.refresh_hint_seconds),
             },
             Ok(Ok(FeedDocument::Links(feeds))) => Answer::FeedsFound { feeds },
             Ok(Err(FeedError::NotAFeed)) => Answer::failed("not_a_feed"),
@@ -277,14 +306,16 @@ impl FeedReader {
     }
 }
 
+/// The longer of the waits that the headers and the document ask for. None is no wish.
+fn refresh_hint(max_age: Option<u64>, of_feed: Option<u64>) -> Option<u64> {
+    max_age
+        .max(of_feed)
+        .filter(|seconds| *seconds > 0)
+        .map(|seconds| seconds.min(MAX_REFRESH_SECONDS))
+}
+
 fn fetch_failure(error: &SafeFetchError) -> Answer {
     Answer::failed(match error {
-        SafeFetchError::RemoteStatus { status } => {
-            return Answer::Failed(Failure {
-                class: "http_status",
-                status: Some(*status),
-            });
-        }
         SafeFetchError::AddressPolicy => "address_denied",
         SafeFetchError::Dns => "dns",
         SafeFetchError::TimeoutTotal

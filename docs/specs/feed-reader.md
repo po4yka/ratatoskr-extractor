@@ -23,10 +23,16 @@ A JSON object of at most 16 KiB with `url` and, from the last answer, `etag` and
 
 Every read that took place answers 200 with one `result`. A field without a value is absent.
 
-- `feed`: `feed` with `url` (the address after redirects), `format` (`rss`, `atom`, `rdf` or `json`), `title` and `site_url`; `validators` with `etag` and `last_modified`; `entries`; `truncated`; `skipped`.
-- `not_modified`: `validators`. The server confirmed the validators of the request.
-- `feeds_found`: `feeds`, each with `url`, `title` and `format`. The address is an ordinary web page that names at most 10 feeds by `<link rel="alternate">`. None of them is fetched.
-- `failed`: `class`, and `status` for `http_status`.
+- `feed`: `feed` with `url` (the address after redirects), `format` (`rss`, `atom`, `rdf` or `json`), `title`, `site_url` and `moved_permanently`; `validators` with `etag` and `last_modified`; `entries`; `truncated`; `skipped`; `refresh_hint_seconds`.
+- `not_modified`: `validators` and `refresh_hint_seconds`. The server confirmed the validators of the request.
+- `feeds_found`: `feeds`, each with `url`, `title` and `format`. The address is an ordinary web page that names at most 10 feeds by `<link rel="alternate">`. Only its first 100 such links are looked at. None of them is fetched.
+- `failed`: `class`, and for `http_status` also `status` and `retry_after_seconds`.
+
+The caller plans its next read with these fields:
+
+- `moved_permanently` is true when the address was redirected and each redirect was a 301 or a 308. The caller can then store `feed.url` in place of its address.
+- `refresh_hint_seconds` is the longest wait that the server or the feed asks for: `max-age` of `Cache-Control`, `ttl` of RSS, or `sy:updatePeriod` divided by `sy:updateFrequency`. A `not_modified` has only the header. It is from 1 to 604800, and absent without a usable value.
+- `retry_after_seconds` is `Retry-After`, given in seconds or as a date, from 0 to 604800. It is absent when the server sends none that can be read.
 
 | `class` | Meaning | The next try can help |
 |---|---|---|
@@ -44,7 +50,9 @@ The route never returns the bytes of the document, so it cannot serve as a proxy
 
 ## Retrieval
 
-`SafeFetcher::read` fetches the address under the rules of `safe-fetch.md`: address policy at each hop, limits, retries, pacing. The pacing and the concurrency limits are the same ones that captures use. A read has the total time limit of a fetch, 30 seconds by default.
+`SafeFetcher::read` fetches the address under the rules of `safe-fetch.md`: address policy at each hop, limits, retries, pacing. The pacing and the concurrency limits are the same ones that captures use. A read has the total time limit of a fetch, 30 seconds by default. When `Retry-After` names a later time than that, the read ends at once as `http_status`.
+
+The validators go to every address on the way. A server compares them only with its own document, so they are of use only for the address that gave them. After a redirect to another document than last time, its server can confirm them by chance, mostly a `last_modified`, and answer `not_modified` for entries that the caller never saw. So a caller that changes the address of a feed sends the next read without validators.
 
 ## Entries
 
@@ -60,7 +68,9 @@ The route never returns the bytes of the document, so it cannot serve as a proxy
 - RSS 0.9x and 2.0, Atom, RSS 1.0 and JSON Feed. The document decides, not its declared media type.
 - A byte order mark decides the encoding. Without one, bytes that are valid UTF-8 are UTF-8, whatever name they carry. Then the `charset` of the response decides, then the XML declaration, then the fallback for web pages.
 - The parser reads a stream of events and builds no tree. It never loads an external entity or a document type. A declaration of an entity refuses the document.
-- A damaged or cut feed returns the entries that are complete, with `truncated` true. The parser reads at most 10000 entries of one document.
+- A damaged or cut XML feed returns the entries that are complete, with `truncated` true. A feed whose root element is not closed counts as cut, also between two entries. What follows the root element is ignored. A cut JSON Feed is `malformed`.
+- In a JSON Feed, a value of a wrong type counts as absent. An item that is no object is counted in `skipped`.
+- A declared base (`xml:base`, or `<base>` of a web page) above 2048 bytes, as written or resolved, is ignored. The parser reads at most 10000 entries of one document.
 
 ## Privacy
 

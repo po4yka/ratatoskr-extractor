@@ -3,13 +3,15 @@
 use extractor_document_ir::{ParseLimits, alternate_links};
 use url::Url;
 
-use crate::entries::absolute;
+use crate::entries::{absolute, join};
 use crate::{FeedFormat, FeedLink, MAX_LINKS, text};
 
 /// Bytes of a page that are searched. The links are in its head.
 const MAX_PAGE_BYTES: usize = 2 * 1_024 * 1_024;
 /// Nodes of the part that is searched.
 const MAX_PAGE_NODES: usize = 100_000;
+/// Links to a feed that are looked at. A page can repeat one, or name addresses of no use.
+const MAX_CANDIDATES: usize = 100;
 
 /// Returns the feeds of a page in its order, each address once.
 pub(crate) fn feeds(source: &str, address: &Url) -> Vec<FeedLink> {
@@ -24,13 +26,15 @@ pub(crate) fn feeds(source: &str, address: &Url) -> Vec<FeedLink> {
     };
     let base = alternates
         .base
-        .and_then(|base| address.join(base.trim()).ok())
+        .and_then(|base| join(base.trim(), address))
         .unwrap_or_else(|| address.clone());
     let mut feeds: Vec<FeedLink> = Vec::new();
-    for link in alternates.links {
-        let Some(format) = format(&link.media_type) else {
-            continue;
-        };
+    let candidates = alternates
+        .links
+        .into_iter()
+        .filter_map(|link| format(&link.media_type).map(|format| (link, format)))
+        .take(MAX_CANDIDATES);
+    for (link, format) in candidates {
         let Some(url) = absolute(&link.href, &base) else {
             continue;
         };

@@ -271,7 +271,12 @@ impl SafeFetcher {
             deadline,
             _admission,
         } = self
-            .exchange(&request.url, &validators, enforce_literal_policy)
+            .exchange(
+                &request.url,
+                &validators,
+                enforce_literal_policy,
+                LongWait::Sleep,
+            )
             .await?;
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
             let cache = prior.as_ref().ok_or(SafeFetchError::CacheIntegrity)?;
@@ -304,6 +309,7 @@ impl SafeFetcher {
         requested_url: &str,
         validators: &Validators,
         enforce_literal_policy: bool,
+        long_wait: LongWait,
     ) -> Result<Exchange, SafeFetchError> {
         let started = tokio::time::Instant::now();
         let deadline = started + Duration::from_millis(self.config.total_timeout_ms);
@@ -312,6 +318,7 @@ impl SafeFetcher {
         let original_url = Url::parse(normalized.original()).map_err(UrlError::Invalid)?;
         let normalized_url = normalized.normalized().clone();
         let mut redirects = Vec::new();
+        let mut permanent = true;
         let trusted_test_origin = if enforce_literal_policy {
             None
         } else {
@@ -378,11 +385,12 @@ impl SafeFetcher {
                     Err(_) => return Err(SafeFetchError::TimeoutFirstByte),
                 };
                 if transient_status(response.status()) && retries < self.config.max_retries {
-                    let delay = retry_delay(
-                        retries,
-                        attempts,
-                        retry_after_at(response.headers(), std::time::SystemTime::now()),
-                    );
+                    let asked = retry_after_at(response.headers(), std::time::SystemTime::now());
+                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if long_wait == LongWait::Answer && asked.is_some_and(|asked| asked >= left) {
+                        break response;
+                    }
+                    let delay = retry_delay(retries, attempts, asked);
                     retries = retries.saturating_add(1);
                     sleep_before_deadline(deadline, delay).await?;
                     continue;
@@ -416,6 +424,11 @@ impl SafeFetcher {
                     return Err(SafeFetchError::RedirectLoop);
                 }
                 redirects.push(normalized.normalized().clone());
+                permanent &= matches!(
+                    response.status(),
+                    reqwest::StatusCode::MOVED_PERMANENTLY
+                        | reqwest::StatusCode::PERMANENT_REDIRECT
+                );
                 continue;
             }
             return Ok(Exchange {
@@ -423,6 +436,7 @@ impl SafeFetcher {
                 context: ResponseContext {
                     original_url,
                     normalized_url,
+                    moved_permanently: permanent && !redirects.is_empty(),
                     redirects,
                     attempts,
                     started,
@@ -537,6 +551,15 @@ impl SafeFetcher {
     }
 }
 
+/// What to do when `Retry-After` names a time after the deadline of the operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LongWait {
+    /// Wait for the deadline, and end as a timeout.
+    Sleep,
+    /// End with the answer at once, for a caller that can wait longer.
+    Answer,
+}
+
 /// The final answer of one retrieval, before its body is read.
 struct Exchange {
     response: reqwest::Response,
@@ -551,6 +574,8 @@ struct ResponseContext {
     original_url: Url,
     normalized_url: Url,
     redirects: Vec<Url>,
+    /// There was a redirect, and each one was permanent.
+    moved_permanently: bool,
     attempts: u32,
     started: tokio::time::Instant,
 }
