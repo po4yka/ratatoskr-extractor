@@ -45,7 +45,7 @@ Tests: `services/extractor/tests/render_escalation.rs`, `crates/eventing/tests/r
 - Chromium starts once per process, with its own sandbox on. Each job has a fresh browser context, which is closed however the job ends, `total_timeout` included. When Chromium does not close it within 5 seconds, the worker ends Chromium.
 - Without a working Chromium the worker exits with an error after the job that found out. The other jobs stay on the queue for the next process.
 - Image, font and media requests are denied and counted.
-- WebSocket connections and downloads are denied and counted with them.
+- Connections for a WebSocket and downloads are denied and counted with them.
 - Chromium opens the URL of the command as it is. It does not turn `http` into `https`.
 - The page gets one navigation and 750 ms to settle. Navigation time, total time and DOM size are limited by the command. A DOM above the limit is `size_limit`, and no bytes are stored. The same class ends a job that receives more than 64 MiB.
 - A page that cannot be loaded is `navigation_failed`. An address that answers with a download never loads and ends as `navigation_timeout`.
@@ -57,11 +57,13 @@ Tests: `services/browser-worker/tests/renderer.rs`, `services/browser-worker/tes
 
 - A filtering proxy inside the worker is the only way from a page to a network. It listens on a random port of `127.0.0.1`. Chromium sends everything to it, loopback destinations included, and resolves no name itself.
 - For each connection the proxy applies the scheme and port rules of `safe-url-routing.md`, resolves the name once, checks every address of the answer, and connects to exactly those addresses. A DNS answer that changes later has no effect.
-- So it does not matter what asks: the page, a redirect, a frame, a popup, a worker, a WebSocket or a preconnect. One forbidden destination fails the job as `policy_blocked`, with no completion event. A name that does not resolve fails only its own request.
-- A tunnel is carried when its first message is a TLS `ClientHello` that offers HTTP/2. Chromium offers it for pages and resources and never for a WebSocket. Every other tunnel is closed before its destination is contacted, and counted.
+- So it does not matter what asks: the page, a redirect, a frame, a popup, a worker, a WebSocket or a preconnect. No connection is made to a forbidden destination, and each attempt is counted with the blocked requests.
+- The job is `policy_blocked`, with no completion event, when that destination is the target, a redirect of it, or the page that the main frame ends on. A loaded page that asks for a forbidden destination beside that is a result: it holds nothing from there. A name that does not resolve fails only its own request.
+- A tunnel is carried when its first message is a TLS `ClientHello` that offers HTTP/2. Chromium offers it for pages and resources and never for a connection that it opens for a WebSocket. Every other tunnel is closed before its destination is contacted, and counted.
 - The proxy serves while a job runs. The end of the job closes all its connections.
 - WebRTC may use no UDP outside a proxy, and QUIC is off. WebTransport does not work behind a proxy.
 - The traffic of Chromium itself goes to a port that serves nothing.
+- A server that supports WebSockets inside HTTP/2 (RFC 8441) can get one in a connection that Chromium already has to it. The proxy cannot see that. Such a WebSocket reaches only that server, whose address was checked, counts toward the 64 MiB, and ends with the job.
 - Limits of this barrier: it holds as long as Chromium keeps to its proxy setting. A page that takes over the browser process can open its own connections. Planned: the rules of a service unit for that case.
 
 Tests: `services/browser-worker/tests/egress.rs`, `services/browser-worker/src/egress/tests.rs`, `services/browser-worker/src/client_hello.rs`.

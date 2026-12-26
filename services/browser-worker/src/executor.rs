@@ -189,12 +189,14 @@ impl ChromiumExecutor {
             self.lost.cancel();
             process.kill();
         }
-        if violated {
-            Err(ExecutorError::PolicyBlocked)
-        } else if overspent {
-            Err(ExecutorError::Budget(RenderFailureClass::SizeLimit))
-        } else {
-            outcome
+        match outcome {
+            _ if overspent => Err(ExecutorError::Budget(RenderFailureClass::SizeLimit)),
+            // The refused destination was that of the page itself. A page that loaded holds nothing
+            // from a refused destination, so it stays a result.
+            Err(ExecutorError::Budget(RenderFailureClass::NavigationFailed)) if violated => {
+                Err(ExecutorError::PolicyBlocked)
+            }
+            outcome => outcome,
         }
     }
 }

@@ -135,8 +135,9 @@ fn is_policy_blocked(outcome: &Result<RenderOutcome, ExecutorError>) -> bool {
     matches!(outcome, Err(ExecutorError::PolicyBlocked))
 }
 
-/// Each way in which a page can open a connection. `TRAP` stands for the address of the trap.
-const WAYS: [(&str, &str); 11] = [
+/// Each way in which a page can open a connection beside its own load. `TRAP` stands for the
+/// address of the trap.
+const WAYS: [(&str, &str); 10] = [
     (
         "fetch",
         "<script>fetch('http://TRAP/',{mode:'no-cors'})</script>",
@@ -168,7 +169,16 @@ const WAYS: [(&str, &str); 11] = [
         "web socket of a worker",
         "<script>new Worker('/socket.js')</script>",
     ),
+];
+
+/// Each way in which a page can send its own frame to a destination.
+const NAVIGATIONS: [(&str, &str); 3] = [
     ("redirect", "<script>location='/redirect'</script>"),
+    ("script", "<script>location='http://TRAP/'</script>"),
+    (
+        "refresh",
+        "<meta http-equiv='refresh' content='0;url=http://TRAP/'>",
+    ),
 ];
 
 /// Chromium may not take these ways at all. It has no UDP and no `WebTransport` behind a proxy,
@@ -235,14 +245,32 @@ async fn no_way_of_a_page_reaches_a_service_of_the_host() {
         let before = trap.touched();
         let outcome = executor.render(&command(site, &format!("/{index}"))).await;
         let touched = trap.touched() - before;
-        if touched > 0 || !is_policy_blocked(&outcome) {
-            faults.push(format!(
-                "{name}: {touched} connections, {:?}",
-                outcome.map(|o| String::from_utf8(o.dom))
-            ));
+        // The page holds nothing from there, so it is still a result.
+        let counted = outcome
+            .as_ref()
+            .is_ok_and(|outcome| outcome.evidence.blocked_requests > 0);
+        if touched > 0 || !counted {
+            faults.push(format!("{name}: {touched} connections, {outcome:?}"));
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[tokio::test]
+async fn a_page_that_ends_on_a_forbidden_address_is_blocked() {
+    let trap = Trap::start().await;
+    let site = hostile_site(trap.port, &NAVIGATIONS).await;
+    let executor = executor(site, trap.port).await;
+    let mut targets = (0..NAVIGATIONS.len())
+        .map(|index| command(site, &format!("/{index}")))
+        .collect::<Vec<_>>();
+    targets.push(command(site, "/redirect"));
+    targets.push(command(trap.port, "/"));
+    for target in targets {
+        let outcome = executor.render(&target).await;
+        assert!(is_policy_blocked(&outcome), "{}: {outcome:?}", target.url);
+    }
+    assert_eq!(trap.touched(), 0);
 }
 
 #[tokio::test]
