@@ -46,6 +46,14 @@ pub struct WorkerSettings {
     pub provision_topology: bool,
 }
 
+/// How long a rendered page stays in the store. Only the extraction run that asked for the page
+/// reads it, right after its completion, and that run waits at most the render budget of 45 seconds.
+/// A completion that is delivered again is not answered from the store.
+const PAGE_RETENTION: std::time::Duration = std::time::Duration::from_hours(1);
+
+/// How often the old pages are removed.
+const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_mins(10);
+
 impl Default for WorkerSettings {
     fn default() -> Self {
         Self {
@@ -224,6 +232,7 @@ where
     };
     let store =
         Arc::new(BlobStore::new(&settings.blobs_root).with_owner("ratatoskr-browser-worker")?);
+    store.prepare().await?;
     let completions = context
         .get_key_value(&settings.completions_bucket)
         .await
@@ -236,11 +245,18 @@ where
     let mut messages = consumer.messages().await.map_err(infrastructure)?;
     let context = &context;
     let mut handled: u32 = 0;
+    let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tracing::info!("the worker waits for render jobs");
     loop {
         let delivery = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Ok(()),
+            // This loop is the only writer of the store, so no page is stored during a sweep.
+            _ = sweep.tick() => {
+                remove_old_pages(&store).await;
+                continue;
+            }
             next = messages.next() => next,
         };
         let Some(message) = delivery else {
@@ -267,6 +283,18 @@ where
         }
     }
     Ok(())
+}
+
+/// Removes the pages that no run can wait for any more. A failure is repeated at the next sweep.
+async fn remove_old_pages(store: &BlobStore) {
+    let Some(limit) = std::time::SystemTime::now().checked_sub(PAGE_RETENTION) else {
+        return;
+    };
+    match store.remove_older_than(limit).await {
+        Ok(0) => {}
+        Ok(removed) => tracing::info!(removed, "old rendered pages were removed"),
+        Err(error) => tracing::warn!(error = %error, "old rendered pages were not removed"),
+    }
 }
 
 /// The durable's specification: Edge provisions exactly this (XR-021 CONTRACTS.md S04).

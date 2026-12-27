@@ -50,8 +50,10 @@ Tests: `services/extractor/tests/render_escalation.rs`, `crates/eventing/tests/r
 - The page gets one navigation and 750 ms to settle. Navigation time, total time and DOM size are limited by the command. A DOM above the limit is `size_limit`, and no bytes are stored. The same class ends a job that receives more than 64 MiB.
 - A page that cannot be loaded is `navigation_failed`. An address that answers with a download never loads and ends as `navigation_timeout`.
 - The DOM is stored as `text/html` under the owner `ratatoskr-browser-worker`.
+- A stored page is removed 1 hour after it was stored for the last time. The worker looks at its start and every 10 minutes, between two jobs. Only the run that asked for the page reads it, at once, and waits at most 45 seconds. The same page rendered again gets a new hour. The start also removes what an ended process had written of a page.
+- So a document that a user removes leaves its rendered page for at most about 1 hour and 10 minutes while the worker runs. The extractor cannot erase it: the store belongs to the worker.
 
-Tests: `services/browser-worker/tests/renderer.rs`, `services/browser-worker/tests/egress.rs`, `services/browser-worker/tests/transport.rs`.
+Tests: `services/browser-worker/tests/renderer.rs`, `services/browser-worker/tests/egress.rs`, `services/browser-worker/tests/transport.rs`, `crates/blob-store/tests/age.rs`.
 
 ## Network of a page
 

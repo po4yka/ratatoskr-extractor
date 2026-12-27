@@ -110,7 +110,7 @@ impl BlobStore {
         Ok(())
     }
 
-    /// Streams one raw artifact into the store.
+    /// Streams one raw artifact into the store. An artifact that is there already is new again.
     ///
     /// # Errors
     ///
@@ -163,6 +163,7 @@ impl BlobStore {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 verify_file(&target, &digest_text, length).await?;
+                renew_age(&target).await?;
             }
             Err(error) => return Err(BlobStoreError::Io(error)),
         }
@@ -232,6 +233,36 @@ impl BlobStore {
         }
     }
 
+    /// Removes the files that were stored for the last time before `limit`, and counts them.
+    ///
+    /// The caller must not store a file meanwhile: a file whose age is renewed between the look at
+    /// it and its removal would be lost.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BlobStoreError`] when the store cannot be read or a file cannot be removed.
+    pub async fn remove_older_than(
+        &self,
+        limit: std::time::SystemTime,
+    ) -> Result<u64, BlobStoreError> {
+        let mut removed = 0;
+        let Some(mut prefixes) = directory(&self.root.join("sha256")).await? else {
+            return Ok(removed);
+        };
+        while let Some(prefix) = prefixes.next_entry().await? {
+            let Some(mut files) = directory(&prefix.path()).await? else {
+                continue;
+            };
+            while let Some(file) = files.next_entry().await? {
+                if file.metadata().await?.modified()? < limit {
+                    tokio::fs::remove_file(file.path()).await?;
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
+    }
+
     fn path_for_digest(&self, digest: &str) -> Result<PathBuf, BlobStoreError> {
         let prefix = digest
             .get(..2)
@@ -240,6 +271,23 @@ impl BlobStore {
             .get(2..)
             .ok_or_else(|| std::io::Error::other("digest suffix is missing"))?;
         Ok(self.root.join("sha256").join(prefix).join(suffix))
+    }
+}
+
+/// Makes a file that is stored again as new as its last use, for [`BlobStore::remove_older_than`].
+async fn renew_age(path: &Path) -> std::io::Result<()> {
+    let file = tokio::fs::File::options().write(true).open(path).await?;
+    file.into_std()
+        .await
+        .set_modified(std::time::SystemTime::now())
+}
+
+/// The entries of `path`, or nothing when it does not exist.
+async fn directory(path: &Path) -> std::io::Result<Option<tokio::fs::ReadDir>> {
+    match tokio::fs::read_dir(path).await {
+        Ok(entries) => Ok(Some(entries)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

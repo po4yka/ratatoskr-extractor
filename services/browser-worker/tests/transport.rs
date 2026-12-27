@@ -423,3 +423,65 @@ async fn a_worker_without_a_browser_leaves_the_other_jobs_to_its_successor()
     assert_eq!(entries, 1, "only the first job was taken");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_page_from_long_ago_is_removed_at_the_start() -> Result<(), Box<dyn std::error::Error>> {
+    let _bus = BUS_LOCK.lock().await;
+    let context = jetstream::new(async_nats::connect(&nats_url()).await?);
+    let root = extractor_test_support::TemporaryBlobRoot::create().await?;
+    let store = extractor_blob_store::BlobStore::new(root.path());
+    let mut pages = Vec::new();
+    for page in [&b"old page"[..], &b"new page"[..]] {
+        let body =
+            futures_util::stream::iter([Ok::<_, std::io::Error>(bytes::Bytes::from_static(page))]);
+        pages.push(store.resolve(&store.store("text/html", body).await?)?);
+    }
+    let [old, new] = pages.as_slice() else {
+        return Err("two pages were stored".into());
+    };
+    std::fs::File::options()
+        .write(true)
+        .open(old)?
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)?;
+    let unfinished = root.path().join("staging/ratatoskr-extractor-1.part");
+    std::fs::write(&unfinished, "half a page")?;
+    context
+        .get_or_create_stream(async_nats::jetstream::stream::Config {
+            name: "ratatoskr_commands".to_owned(),
+            subjects: vec!["cmd.>".to_owned()],
+            ..async_nats::jetstream::stream::Config::default()
+        })
+        .await?;
+    let events = extractor_eventing::BusConnection::connect(&nats_url()).await?;
+    events.ensure_event_stream().await?;
+    let settings = WorkerSettings {
+        nats_url: nats_url(),
+        blobs_root: root.path().to_path_buf(),
+        durable_name: format!("test_sweep_{}", uuid::Uuid::now_v7().simple()),
+        completions_bucket: format!("completions_{}", uuid::Uuid::now_v7().simple()),
+        provision_topology: true,
+        ..WorkerSettings::default()
+    };
+    let cancellation = CancellationToken::new();
+    let worker = tokio::spawn(run_render_consumer(
+        context,
+        settings,
+        RecordingExecutorProxy(Arc::new(RecordingExecutor::default())),
+        cancellation.clone(),
+    ));
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while old.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert!(new.exists());
+    assert!(
+        !unfinished.exists(),
+        "an ended process left a part of a page"
+    );
+    cancellation.cancel();
+    worker.await??;
+    Ok(())
+}
