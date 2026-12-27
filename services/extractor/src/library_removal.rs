@@ -13,7 +13,7 @@ use axum::routing::post;
 use extractor_blob_store::BlobStore;
 use extractor_eventing::normalized_address;
 use extractor_persistence::{
-    Removal, file_erased, is_removed_address, remove_document, unused_files,
+    Removal, expire_media, file_erased, is_removed_address, remove_document, unused_files,
 };
 use ratatoskr_identifiers::{TenantRef, WireTimestamp};
 use secrecy::SecretString;
@@ -29,8 +29,10 @@ pub const REMOVAL_ROUTE: &str = "/internal/library/removals";
 pub const REMOVED_ADDRESS_ROUTE: &str = "/internal/library/removed-addresses/check";
 /// Bytes of a request body.
 const MAX_REQUEST_BYTES: usize = 16 * 1_024;
-/// How long a removal waits for the runs in progress. New runs wait behind it for that time.
+/// How long the erasure of files waits for the runs in progress. New runs wait behind it for that time.
 const STORE_WAIT: Duration = Duration::from_secs(2);
+/// How often the process looks for expired archives and for files that no row names.
+pub const SWEEP_INTERVAL: Duration = Duration::from_mins(10);
 
 /// Keeps the erasure of files apart from the runs.
 ///
@@ -165,27 +167,54 @@ impl Library {
 
     /// Returns whether nothing of the document is left.
     async fn remove(&self, request: &RemovalRequest) -> Result<bool, ProcessError> {
-        let Ok(_alone) = tokio::time::timeout(STORE_WAIT, self.gate.0.write()).await else {
-            return Ok(false);
-        };
         let removal = Removal {
             owner_id: request.tenant.user_id().0,
             document_id: request.document_id,
             requested_at: &request.requested_at.to_string(),
         };
-        if !remove_document(&self.pool, removal).await? {
-            return Ok(false);
-        }
-        let mut done = true;
-        for digest in unused_files(&self.pool).await? {
-            match self.store.remove_digest(&digest).await {
-                Ok(()) => file_erased(&self.pool, &digest).await?,
-                Err(error) => {
-                    tracing::error!(error = %error, class = "erasure_failed", "a file of a removed document stays");
-                    done = false;
-                }
+        Ok(remove_document(&self.pool, removal).await?
+            && erase_files(&self.pool, &self.store, &self.gate).await?)
+    }
+}
+
+/// Deletes the expired archives of videos and erases every file that no row names any more.
+///
+/// Returns `false` when something is left, because a run works or a file cannot be removed.
+///
+/// # Errors
+///
+/// Returns an error when `PostgreSQL` rejects a statement.
+pub async fn sweep_files(
+    pool: &PgPool,
+    store: &BlobStore,
+    gate: &StoreGate,
+) -> Result<bool, ProcessError> {
+    expire_media(pool).await?;
+    erase_files(pool, store, gate).await
+}
+
+async fn erase_files(
+    pool: &PgPool,
+    store: &BlobStore,
+    gate: &StoreGate,
+) -> Result<bool, ProcessError> {
+    // Without a file to erase, the runs do not have to wait.
+    if unused_files(pool).await?.is_empty() {
+        return Ok(true);
+    }
+    let Ok(_alone) = tokio::time::timeout(STORE_WAIT, gate.0.write()).await else {
+        return Ok(false);
+    };
+    let mut done = true;
+    // Asked again: a run could have named one of the files meanwhile.
+    for digest in unused_files(pool).await? {
+        match store.remove_digest(&digest).await {
+            Ok(()) => file_erased(pool, &digest).await?,
+            Err(error) => {
+                tracing::error!(error = %error, class = "erasure_failed", "a file that no row names stays");
+                done = false;
             }
         }
-        Ok(done)
     }
+    Ok(done)
 }

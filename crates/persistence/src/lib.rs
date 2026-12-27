@@ -8,12 +8,12 @@ mod records;
 pub mod test_support;
 
 pub use library_removal::{
-    Removal, file_erased, is_removed_address, remove_document, unused_files,
+    Removal, file_erased, is_removed_address, queue_file, remove_document, unused_files,
 };
 pub use records::{
-    ArtifactKind, ArtifactRecord, CandidateRecord, FetchRecord, MediaArchiveRecord,
-    delete_expired_media, has_unexpired_media_for_video, record_artifact, record_candidate,
-    record_fetch, reserve_media_archive, unexpired_media_bytes,
+    ArtifactKind, ArtifactRecord, CandidateRecord, FetchRecord, MediaArchiveRecord, expire_media,
+    has_unexpired_media_for_video, record_artifact, record_candidate, record_fetch,
+    reserve_media_archive, unexpired_media_bytes,
 };
 
 use sqlx::postgres::PgPoolOptions;

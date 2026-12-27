@@ -13,6 +13,7 @@ use extractor_eventing::{
 use extractor_persistence::test_support::TestDatabase;
 use extractor_service::{
     AdmissionController, REMOVAL_ROUTE, REMOVED_ADDRESS_ROUTE, StoreGate, library_router,
+    sweep_files,
 };
 use extractor_test_support::capture::CaptureCommandJson;
 use extractor_test_support::{MAX_EVENT_BYTES, TemporaryBlobRoot};
@@ -252,7 +253,6 @@ async fn a_removed_document_leaves_no_row_and_no_file() -> TestResult {
         assert_eq!(fixture.rows(table).await?, 1, "{table}");
     }
     assert_eq!(fixture.rows("artifacts").await?, 2);
-    assert_eq!(fixture.rows("blob_erasure_queue").await?, 0);
     assert_eq!(
         fixture.files(),
         2,
@@ -266,6 +266,7 @@ async fn a_removed_document_leaves_no_row_and_no_file() -> TestResult {
         "fetches",
         "artifacts",
         "candidates",
+        "blob_erasure_queue",
     ] {
         assert_eq!(fixture.rows(table).await?, 0, "{table}");
     }
@@ -279,7 +280,8 @@ async fn a_removed_document_leaves_no_row_and_no_file() -> TestResult {
     Ok(())
 }
 
-/// A page whose text changed is another item, and it stays.
+/// A page whose text changed is another item, and it stays. A feed must not bring the deleted text back,
+/// so the address is blocked all the same.
 #[tokio::test]
 async fn another_document_of_the_address_stays() -> TestResult {
     let fixture = Fixture::create().await?;
@@ -293,10 +295,7 @@ async fn another_document_of_the_address_stays() -> TestResult {
 
     assert_eq!(fixture.rows("extraction_runs").await?, 1);
     assert_eq!(fixture.files(), 2);
-    assert!(
-        !fixture.is_removed(owner, ADDRESS).await?,
-        "the address is still in the library"
-    );
+    assert!(fixture.is_removed(owner, ADDRESS).await?);
     fixture.database.cleanup().await?;
     Ok(())
 }
@@ -402,7 +401,8 @@ async fn a_removal_waits_for_the_earlier_captures_of_the_user() -> TestResult {
     Ok(())
 }
 
-/// A run stores its files before it writes their rows, so nothing is erased while one works.
+/// A run stores its files before it writes their rows, so no file is erased while one works. The rows
+/// of the document do not wait for it.
 #[tokio::test]
 async fn a_removal_waits_for_the_run_that_stores() -> TestResult {
     let fixture = Fixture::create().await?;
@@ -416,6 +416,8 @@ async fn a_removal_waits_for_the_run_that_stores() -> TestResult {
     )
     .await??;
     assert_eq!(answer, state("pending"));
+    assert_eq!(fixture.rows("extraction_runs").await?, 0);
+    assert!(fixture.is_removed(owner, ADDRESS).await?);
     assert_eq!(fixture.files(), 2);
 
     drop(run);
@@ -450,6 +452,55 @@ async fn a_removal_is_complete_only_without_the_files() -> TestResult {
         fixture.remove(owner, document, LATEST).await?,
         state("removed")
     );
+    assert_eq!(fixture.rows("blob_erasure_queue").await?, 0);
+    fixture.database.cleanup().await?;
+    Ok(())
+}
+
+/// A restore opens an old removal again after the user sent the page once more.
+#[tokio::test]
+async fn an_address_with_a_later_capture_is_not_blocked() -> TestResult {
+    let fixture = Fixture::create().await?;
+    let owner = Uuid::now_v7();
+    let document = fixture.capture(owner, ADDRESS, PAGE).await?;
+    let changed = PAGE.replace("morning", "night");
+    fixture.capture(owner, ADDRESS, &changed).await?;
+    sqlx::query(
+        "update extractor.extraction_runs set queued_at = '2097-01-01' where document_id = $1",
+    )
+    .bind(document)
+    .execute(fixture.database.database.pool())
+    .await?;
+    sqlx::query(
+        "update extractor.extraction_runs set queued_at = '2098-06-01' where document_id <> $1",
+    )
+    .bind(document)
+    .execute(fixture.database.database.pool())
+    .await?;
+
+    let answer = fixture.remove(owner, document, LATEST).await?;
+    assert_eq!(answer, state("removed"));
+    assert_eq!(fixture.rows("extraction_runs").await?, 1);
+    assert!(!fixture.is_removed(owner, ADDRESS).await?);
+    fixture.database.cleanup().await?;
+    Ok(())
+}
+
+/// The process erases what a removal left, also when nobody sends the request again.
+#[tokio::test]
+async fn the_sweep_finishes_a_removal() -> TestResult {
+    let fixture = Fixture::create().await?;
+    let owner = Uuid::now_v7();
+    let document = fixture.capture(owner, ADDRESS, PAGE).await?;
+    let pool = fixture.database.database.pool();
+    let run = fixture.gate.storing().await;
+    fixture.remove(owner, document, LATEST).await?;
+    assert!(!sweep_files(pool, &fixture.store, &fixture.gate).await?);
+    assert_eq!(fixture.files(), 2);
+
+    drop(run);
+    assert!(sweep_files(pool, &fixture.store, &fixture.gate).await?);
+    assert_eq!(fixture.files(), 0);
     assert_eq!(fixture.rows("blob_erasure_queue").await?, 0);
     fixture.database.cleanup().await?;
     Ok(())

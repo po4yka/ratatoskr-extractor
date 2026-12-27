@@ -230,7 +230,7 @@ create table extractor.blob_erasure_queue (
     constraint blob_erasure_queue_digest_is_sha256 check (digest_hex ~ '^[0-9a-f]{64}$')
 );
 
-comment on table extractor.blob_erasure_queue is 'Stored bytes whose rows are gone. A digest leaves the queue when its file is gone, or when a row names it again.';
+comment on table extractor.blob_erasure_queue is 'Stored bytes that lost a row. A digest leaves the queue when its file is gone, and that waits for the last row that names it.';
 
 create table extractor.render_budgets (
     utc_day    date    primary key,

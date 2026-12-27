@@ -300,8 +300,8 @@ impl<'a, D: MediaDownloader> MediaArchiver<'a, D> {
                     }
                     Ok(false) => {
                         remove_dir(&working_dir).await;
-                        // A concurrent reservation consumed the budget; the content-addressed
-                        // bytes stay as an orphan until a later sweep collects them.
+                        // A concurrent reservation consumed the budget, or the user removed the
+                        // document. The refusal queued the bytes for the erasure.
                         Ok(ArchivalOutcome::SkippedBudgetRace)
                     }
                     Err(error) => {
