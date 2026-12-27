@@ -192,17 +192,11 @@ async fn a_claimed_run_exposes_the_owner_and_no_document_id()
         .ok_or("the command did not produce queued work")?;
 
     assert_eq!(run.owner, UserId(capture.tenant_user));
-    let identity_columns: i64 = sqlx::query_scalar(
-        "select count(*) from information_schema.columns
-          where table_schema = 'extractor' and table_name = 'extraction_runs'
-            and column_name = 'document_id'",
-    )
-    .fetch_one(pool)
-    .await?;
-    assert_eq!(
-        identity_columns, 0,
-        "a run must not carry a document identity"
-    );
+    let document: Option<uuid::Uuid> =
+        sqlx::query_scalar("select document_id from extractor.extraction_runs")
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(document, None, "only a result gives a run its document");
     database.cleanup().await?;
     Ok(())
 }

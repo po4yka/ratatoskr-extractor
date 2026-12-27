@@ -14,12 +14,14 @@ use extractor_eventing::RenderBus;
 use extractor_persistence::test_support::TestDatabase;
 use extractor_safe_fetch::SafeFetcher;
 use extractor_service::{
-    AdmissionController, MemoryBudget, PeerBlobs, ProcessError, RunMemory, Worker,
+    AdmissionController, MemoryBudget, PeerBlobs, ProcessError, REMOVAL_ROUTE, RunMemory,
+    StoreGate, Worker, library_router,
 };
 use extractor_test_support::{ScriptedResponse, ScriptedServer, TemporaryBlobRoot};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use tower::ServiceExt as _;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -58,6 +60,7 @@ impl Fixture {
             ),
             admission: AdmissionController::new(),
             memory: MemoryBudget::new(config.worker.memory_budget_bytes),
+            gate: StoreGate::default(),
             config,
         };
         Ok(Self {
@@ -134,6 +137,44 @@ async fn a_slow_page_does_not_hold_up_the_next_capture() -> TestResult {
     gate.notify_one();
     fixture.wait_for("succeeded", 2).await?;
     fixture.stop(worker).await
+}
+
+/// A run in progress can have stored files that no row names yet, so nothing is erased meanwhile.
+#[tokio::test]
+async fn a_run_in_progress_holds_up_the_removal_of_a_document() -> TestResult {
+    let gate = Arc::new(Notify::new());
+    let fixture = Fixture::create(vec![page().stall_until(Arc::clone(&gate))]).await?;
+    fixture.queue(1).await?;
+    let worker = fixture.start();
+    fixture.wait_for("running", 1).await?;
+
+    assert_eq!(remove_unknown_document(&fixture.worker).await?, "pending");
+
+    gate.notify_one();
+    fixture.wait_for("succeeded", 1).await?;
+    assert_eq!(remove_unknown_document(&fixture.worker).await?, "removed");
+    fixture.stop(worker).await
+}
+
+/// Asks for a document of a user who has nothing, so only the runs of others can hold it up.
+async fn remove_unknown_document(worker: &Worker) -> Result<String, Box<dyn std::error::Error>> {
+    let router = library_router(
+        worker.pool.clone(),
+        worker.store.clone(),
+        worker.gate.clone(),
+        worker.admission.clone(),
+        Arc::new("secret".into()),
+    );
+    let body = serde_json::json!({"tenant": format!("user:{}", uuid::Uuid::now_v7()),
+        "document_id": uuid::Uuid::now_v7(), "requested_at": "2020-01-01T00:00:00Z"});
+    let request = http::Request::post(REMOVAL_ROUTE)
+        .header("authorization", "Bearer secret")
+        .body(axum::body::Body::from(body.to_string()))?;
+    let answer = router.oneshot(request).await?.into_body();
+    let answer = axum::body::to_bytes(answer, 1_024).await?;
+    let answer: serde_json::Value = serde_json::from_slice(&answer)?;
+    let state = answer.get("state").and_then(serde_json::Value::as_str);
+    Ok(state.ok_or("no state")?.to_owned())
 }
 
 #[tokio::test]

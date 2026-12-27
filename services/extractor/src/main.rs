@@ -3,6 +3,7 @@
 //! Ratatoskr Extractor process entry point.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use extractor_blob_store::BlobStore;
@@ -14,7 +15,7 @@ use extractor_persistence::{Database, PersistenceError};
 use extractor_safe_fetch::SafeFetcher;
 use extractor_service::{
     AdmissionController, MemoryBudget, PeerBlobs, ProcessError, RuntimeHealth, ShutdownCoordinator,
-    Worker, admin_router, feed_reader_router, outbox_metrics,
+    StoreGate, Worker, admin_router, feed_reader_router, library_router, outbox_metrics,
 };
 use ratatoskr_service_runtime::{Readiness, Supervisor, connect_when_up};
 use secrecy::ExposeSecret as _;
@@ -104,9 +105,19 @@ async fn run_initialized(
         async move { metrics.render() + &outbox_metrics(&pool).await }
     });
     let server_cancel = CancellationToken::new();
+    let gate = StoreGate::default();
     let mut server = serve(listener, router, &server_cancel);
     let feeds = feeds.map(|(listener, secret)| {
-        let router = feed_reader_router(&fetcher, admission.clone(), secret);
+        let secret = Arc::new(secret);
+        let router = feed_reader_router(&fetcher, admission.clone(), Arc::clone(&secret)).merge(
+            library_router(
+                database.pool().clone(),
+                store.clone(),
+                gate.clone(),
+                admission.clone(),
+                secret,
+            ),
+        );
         serve(listener, router, &server_cancel)
     });
     let mut tasks = Supervisor::new(readiness.clone(), CancellationToken::new());
@@ -118,6 +129,7 @@ async fn run_initialized(
         bus,
         admission,
         memory: MemoryBudget::new(config.worker.memory_budget_bytes),
+        gate,
         config: config.clone(),
     };
 

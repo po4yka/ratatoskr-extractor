@@ -8,8 +8,10 @@ Implemented records:
 - `fetches`: final URL, status, media type, the encoding the header named, sizes, attempts, cache
   outcome and validators, time.
 - `artifacts`: `BlobRef` fields of the raw source, Document IR, diagnostics and archived media.
-- `extraction_runs`: versions, policy, lifecycle, operation/correlation, the service that sent the command, and the
-  blob claim of a blob capture.
+- `extraction_runs`: versions, policy, lifecycle, operation/correlation, the service that sent the command, the
+  blob claim of a blob capture, and the document of a run that succeeded.
+- `removed_addresses`: the digests of the addresses whose documents an owner deleted, with the time.
+- `blob_erasure_queue`: the digests of files whose rows are gone and that still have to be erased.
 - `candidates`: extractor version, metrics, score, reasons, artifact relation, and the one selected
   marker of a run.
 - `provider_resolutions`: the ordered provider, link-post, fallback and render-policy steps of a run.

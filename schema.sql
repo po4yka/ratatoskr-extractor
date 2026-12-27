@@ -47,6 +47,9 @@ create table extractor.extraction_runs (
     blob_owner          text,
     blob_media_type     text,
     blob_length_bytes   bigint,
+    -- The document of a run that succeeded. A deletion finds the runs of a document by it.
+    document_id         uuid,
+    constraint extraction_run_document_has_success check (document_id is null or status = 'succeeded'),
     constraint extraction_run_producer_is_bounded check (length(producer) between 1 and 64),
     constraint extraction_run_status_is_known check (status in ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
     constraint extraction_run_times_match_status check ((status = 'cancelled' or (started_at is not null) = (status in ('running', 'succeeded', 'failed'))) and (completed_at is not null) = (status in ('succeeded', 'failed', 'cancelled'))),
@@ -61,6 +64,9 @@ create table extractor.extraction_runs (
 create index extraction_runs_queued_idx on extractor.extraction_runs (queued_at) where status in ('queued', 'running');
 
 create index extraction_runs_operation_idx on extractor.extraction_runs (operation_id);
+
+create index extraction_runs_document_idx on extractor.extraction_runs (owner_id, document_id)
+    where document_id is not null;
 
 -- No reference to a run: a cancel can arrive before the capture command of its operation, and most
 -- cancels are for operations of other services.
@@ -206,6 +212,25 @@ create table extractor.inbox (
     constraint inbox_outcome_is_known
         check (outcome in ('applied', 'skipped', 'rejected'))
 );
+
+-- No reference to a source: the source is gone.
+create table extractor.removed_addresses (
+    owner_id       uuid        not null,
+    address_digest bytea       not null,
+    removed_at     timestamptz not null,
+    primary key (owner_id, address_digest),
+    constraint removed_addresses_digest_is_sha256 check (length(address_digest) = 32)
+);
+
+comment on table extractor.removed_addresses is 'SHA-256 of the normalized addresses whose documents an owner deleted. No automatic capture reads them again.';
+
+create table extractor.blob_erasure_queue (
+    digest_hex  text        primary key,
+    queued_at   timestamptz not null default transaction_timestamp(),
+    constraint blob_erasure_queue_digest_is_sha256 check (digest_hex ~ '^[0-9a-f]{64}$')
+);
+
+comment on table extractor.blob_erasure_queue is 'Stored bytes whose rows are gone. A digest leaves the queue when its file is gone, or when a row names it again.';
 
 create table extractor.render_budgets (
     utc_day    date    primary key,

@@ -237,12 +237,13 @@ async fn complete(
     let mut transaction = pool.begin().await?;
     let context = sqlx::query_as::<_, CompletionRow>(
         "update extractor.extraction_runs
-            set status = 'succeeded', completed_at = transaction_timestamp(),
+            set status = 'succeeded', completed_at = transaction_timestamp(), document_id = $2,
                 claimed_until = null, claimed_by = null
           where run_id = $1 and status = 'running'
           returning command_id, operation_id, owner_id, correlation_id, producer",
     )
     .bind(run_id)
+    .bind(document.document_id.0)
     .fetch_optional(&mut *transaction)
     .await?
     .map(CompletionContext::from);
