@@ -148,6 +148,9 @@ async fn a_run_in_progress_holds_up_the_removal_of_a_document() -> TestResult {
     let worker = fixture.start();
     fixture.wait_for("running", 1).await?;
 
+    // Without a file to erase there is nothing to wait for.
+    assert_eq!(remove_unknown_document(&fixture.worker).await?, "removed");
+    extractor_persistence::queue_file(&fixture.worker.pool, &"a".repeat(64)).await?;
     assert_eq!(remove_unknown_document(&fixture.worker).await?, "pending");
 
     gate.notify_one();

@@ -20,7 +20,7 @@ Two internal routes with which Platform removes a document that a user deleted f
 - The rows go first, and at once. A second request then only waits for the files.
 - While a run of this owner from before `requested_at` is queued or running, the answer is `pending` and nothing changes, because that run can end with the same document.
 - A file is content addressed and can belong to several runs and users. It is erased when no artifact row names it any more. `extractor.blob_erasure_queue` commits with the deletion of the rows and keeps the digest until the file is gone, also while another row still names it.
-- A run stores a file before it writes the row that names it, so files are erased only while no run works. A request waits 2 seconds for the runs in progress and then answers `pending`. New runs start after it.
+- A run stores a file before it writes the row that names it, so files are erased only while no run works. A request that has a file to erase waits 2 seconds for the runs in progress and then answers `pending`. New runs start after it.
 - The process works the queue off at its start and every 10 minutes too, so the files also go when nobody repeats the request. When runs overlap without a break, the answer can stay `pending` for as long as they do.
 - A run whose result is stored can still download its [video](youtube-transcripts.md). What it stores after the removal gets no row and is erased.
 
