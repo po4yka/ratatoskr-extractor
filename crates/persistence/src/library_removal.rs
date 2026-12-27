@@ -80,18 +80,15 @@ async fn remove_rows(pool: &PgPool, removal: Removal<'_>) -> Result<bool, sqlx::
             .execute(&mut *transaction)
             .await?;
     }
-    // An address that has another document, or a later capture, is still in the library.
+    // A capture that came later says that the user wants the address again. Another document of the
+    // address says nothing: a feed would still bring the text back that the user deleted.
     sqlx::query(
-        "with gone as (
-             delete from extractor.sources s
-              where s.source_id = any($1)
-                and not exists (select 1 from extractor.extraction_runs r
-                                 where r.source_id = s.source_id)
-             returning s.owner_id, s.normalized_url, s.source_kind
-         )
-         insert into extractor.removed_addresses (owner_id, address_digest, removed_at)
-         select owner_id, sha256(convert_to(normalized_url, 'UTF8')), $2::timestamptz
-           from gone where source_kind = 'url'
+        "insert into extractor.removed_addresses (owner_id, address_digest, removed_at)
+         select s.owner_id, sha256(convert_to(s.normalized_url, 'UTF8')), $2::timestamptz
+           from extractor.sources s
+          where s.source_id = any($1) and s.source_kind = 'url'
+            and not exists (select 1 from extractor.extraction_runs r
+                             where r.source_id = s.source_id and r.queued_at > $2::timestamptz)
          on conflict (owner_id, address_digest) do update
              set removed_at = greatest(removed_addresses.removed_at, excluded.removed_at)",
     )
@@ -99,29 +96,55 @@ async fn remove_rows(pool: &PgPool, removal: Removal<'_>) -> Result<bool, sqlx::
     .bind(removal.requested_at)
     .execute(&mut *transaction)
     .await?;
+    sqlx::query(
+        "delete from extractor.sources s
+          where s.source_id = any($1)
+            and not exists (select 1 from extractor.extraction_runs r
+                             where r.source_id = s.source_id)",
+    )
+    .bind(&sources)
+    .execute(&mut *transaction)
+    .await?;
     transaction.commit().await?;
     Ok(true)
 }
 
-/// Returns the queued files that no row names, and drops the others from the queue.
-///
-/// Call it only while no run works: a run stores a file before it writes the row that names it.
+/// Queues a stored file that gets no row. It is erased when no other row names it.
 ///
 /// # Errors
 ///
-/// Returns an error when `PostgreSQL` rejects a statement.
-pub async fn unused_files(pool: &PgPool) -> Result<Vec<String>, PersistenceError> {
+/// Returns an error when `PostgreSQL` rejects the statement.
+pub async fn queue_file(
+    executor: impl sqlx::PgExecutor<'_>,
+    digest_hex: &str,
+) -> Result<(), PersistenceError> {
     sqlx::query(
-        "delete from extractor.blob_erasure_queue q
-          where exists (select 1 from extractor.artifacts a where a.digest_hex = q.digest_hex)",
+        "insert into extractor.blob_erasure_queue (digest_hex) values ($1)
+         on conflict do nothing",
     )
-    .execute(pool)
+    .bind(digest_hex)
+    .execute(executor)
     .await
     .map_err(PersistenceError::Query)?;
-    sqlx::query_scalar("select digest_hex from extractor.blob_erasure_queue order by queued_at")
-        .fetch_all(pool)
-        .await
-        .map_err(PersistenceError::Query)
+    Ok(())
+}
+
+/// Returns the queued files that no row names. The others stay queued until their last row goes.
+///
+/// Erase them only while no run works: a run stores a file before it writes the row that names it.
+///
+/// # Errors
+///
+/// Returns an error when `PostgreSQL` rejects the query.
+pub async fn unused_files(pool: &PgPool) -> Result<Vec<String>, PersistenceError> {
+    sqlx::query_scalar(
+        "select digest_hex from extractor.blob_erasure_queue q
+          where not exists (select 1 from extractor.artifacts a where a.digest_hex = q.digest_hex)
+          order by queued_at",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(PersistenceError::Query)
 }
 
 /// Ends the erasure of a file that is gone.

@@ -7,6 +7,7 @@ use extractor_document_ir::{CandidateDecision, decode_html, evaluate_plain_text}
 use extractor_eventing::{
     Completion, complete_document, fail_run, record_fetch, reject_quality, store_document_ir,
 };
+use extractor_persistence::PersistenceError;
 use extractor_safe_fetch::{FetchRequest, SafeFetcher};
 use extractor_youtube::{
     CanonicalWatchAddress, TranscriptInput, VideoIdentity, YoutubeLimits, extract_player_response,
@@ -329,7 +330,7 @@ async fn complete_youtube_flow(
     write_timing_diagnostics(
         pool,
         store,
-        run.run_id,
+        run,
         &extraction.sidecar,
         archival_label(&archival),
     )
@@ -385,7 +386,7 @@ fn archival_label(outcome: &std::io::Result<ArchivalOutcome>) -> &'static str {
 async fn write_timing_diagnostics(
     pool: &sqlx::PgPool,
     store: &BlobStore,
-    run_id: uuid::Uuid,
+    run: &extractor_eventing::QueuedRun,
     sidecar: &extractor_youtube::sidecar::TimingSidecar,
     archival: &str,
 ) -> Result<(), ProcessError> {
@@ -400,22 +401,18 @@ async fn write_timing_diagnostics(
             futures_util::stream::iter([Ok::<_, std::io::Error>(bytes::Bytes::from(payload))]),
         )
         .await?;
-    let owner_id: uuid::Uuid =
-        sqlx::query_scalar("select owner_id from extractor.extraction_runs where run_id = $1")
-            .bind(run_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| ProcessError::Io(std::io::Error::other(error)))?
-            .ok_or(ProcessError::DocumentIdentity)?;
-    extractor_persistence::record_artifact(
-        pool,
-        &extractor_persistence::ArtifactRecord {
-            run_id,
-            owner_id,
-            kind: extractor_persistence::ArtifactKind::Diagnostics,
-            reference: &reference,
-        },
-    )
-    .await?;
+    let record = extractor_persistence::ArtifactRecord {
+        run_id: run.run_id,
+        owner_id: run.owner.0,
+        kind: extractor_persistence::ArtifactKind::Diagnostics,
+        reference: &reference,
+    };
+    match extractor_persistence::record_artifact(pool, &record).await {
+        // The run has ended, so the user could remove its document during the download.
+        Err(PersistenceError::OwnerMismatch) => {
+            extractor_persistence::queue_file(pool, reference.digest.hex.as_str()).await?;
+        }
+        recorded => recorded?,
+    }
     Ok(())
 }

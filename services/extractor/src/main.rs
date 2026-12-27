@@ -14,8 +14,9 @@ use extractor_eventing::{
 use extractor_persistence::{Database, PersistenceError};
 use extractor_safe_fetch::SafeFetcher;
 use extractor_service::{
-    AdmissionController, MemoryBudget, PeerBlobs, ProcessError, RuntimeHealth, ShutdownCoordinator,
-    StoreGate, Worker, admin_router, feed_reader_router, library_router, outbox_metrics,
+    AdmissionController, MemoryBudget, PeerBlobs, ProcessError, RuntimeHealth, SWEEP_INTERVAL,
+    ShutdownCoordinator, StoreGate, Worker, admin_router, feed_reader_router, library_router,
+    outbox_metrics, sweep_files,
 };
 use ratatoskr_service_runtime::{Readiness, Supervisor, connect_when_up};
 use secrecy::ExposeSecret as _;
@@ -121,6 +122,7 @@ async fn run_initialized(
         serve(listener, router, &server_cancel)
     });
     let mut tasks = Supervisor::new(readiness.clone(), CancellationToken::new());
+    spawn_sweep(&mut tasks, database.pool(), &store, &gate);
     let worker = |bus: RenderBus| Worker {
         pool: database.pool().clone(),
         fetcher,
@@ -211,6 +213,23 @@ async fn work(
     });
     health.mark_ready();
     std::future::pending().await
+}
+
+/// Sweeps the store at the start and then every ten minutes. It needs no bus.
+fn spawn_sweep(tasks: &mut Supervisor, pool: &sqlx::PgPool, store: &BlobStore, gate: &StoreGate) {
+    let (pool, store, gate) = (pool.clone(), store.clone(), gate.clone());
+    tasks.spawn("store_sweep", move |attempt| {
+        let (pool, store, gate) = (pool.clone(), store.clone(), gate.clone());
+        async move {
+            attempt.component.ready();
+            while !attempt.shutdown.is_cancelled() {
+                sweep_files(&pool, &store, &gate).await?;
+                let pause = tokio::time::sleep(SWEEP_INTERVAL);
+                attempt.shutdown.run_until_cancelled(pause).await;
+            }
+            Ok(())
+        }
+    });
 }
 
 async fn connect(settings: &BusConfig) -> Result<async_nats::Client, BusError> {

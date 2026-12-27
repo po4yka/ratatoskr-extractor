@@ -3,7 +3,7 @@
 use ratatoskr_identifiers::{BlobRef, DigestAlgorithm};
 use sqlx::PgPool;
 
-use crate::PersistenceError;
+use crate::{PersistenceError, queue_file};
 
 const OWNER: &str = "ratatoskr-extractor";
 
@@ -279,9 +279,9 @@ pub async fn has_unexpired_media_for_video(
 
 /// Reserves budget under the advisory lock and appends both accounting rows atomically.
 ///
-/// Returns `false` when concurrent reservations consumed the remaining budget; no rows are
-/// written in that case. The caller stores bytes before reserving, so a lost race leaves at
-/// worst a content-addressed orphan file, which later sweeps may collect.
+/// Returns `false` when concurrent reservations consumed the remaining budget, and when the run is
+/// gone because the user removed its document. The caller stored the bytes already, so their digest
+/// goes into the erasure queue then.
 ///
 /// # Errors
 ///
@@ -313,9 +313,9 @@ pub async fn reserve_media_archive(
     .await
     .map_err(PersistenceError::Query)?;
     if used.saturating_add(length) > total_budget_bytes {
-        return Ok(false);
+        return refuse_media(transaction, record).await;
     }
-    sqlx::query(
+    let named = sqlx::query(
         "insert into extractor.artifacts
              (artifact_id, run_id, kind, owner_service, digest_algorithm, digest_hex, media_type,
               length_bytes, created_at)
@@ -332,6 +332,9 @@ pub async fn reserve_media_archive(
     .execute(&mut *transaction)
     .await
     .map_err(PersistenceError::Query)?;
+    if named.rows_affected() == 0 {
+        return refuse_media(transaction, record).await;
+    }
     let inserted = sqlx::query(
         "insert into extractor.media_archives
              (media_id, run_id, video_id, digest_hex, media_type, length_bytes, created_at,
@@ -359,36 +362,39 @@ pub async fn reserve_media_archive(
     Ok(true)
 }
 
-/// Deletes expired accounting and artifact rows and returns the digest hex values whose stored
-/// bytes should be removed by the caller.
+async fn refuse_media(
+    mut transaction: sqlx::Transaction<'_, sqlx::Postgres>,
+    record: &MediaArchiveRecord<'_>,
+) -> Result<bool, PersistenceError> {
+    queue_file(&mut *transaction, record.reference.digest.hex.as_str()).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(PersistenceError::Query)?;
+    Ok(false)
+}
+
+/// Deletes the rows of the expired archives and queues their files for the erasure.
 ///
 /// # Errors
 ///
-/// Returns an error when `PostgreSQL` rejects the purge.
-pub async fn delete_expired_media(pool: &PgPool) -> Result<Vec<String>, PersistenceError> {
-    let digests = sqlx::query_scalar::<_, String>(
-        "select digest_hex from extractor.media_archives
-          where expires_at <= transaction_timestamp()",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(PersistenceError::Query)?;
+/// Returns an error when `PostgreSQL` rejects the statement.
+pub async fn expire_media(pool: &PgPool) -> Result<(), PersistenceError> {
     sqlx::query(
-        "delete from extractor.artifacts a
-          using extractor.media_archives m
-          where a.digest_hex = m.digest_hex
-            and a.kind = 'archived_media'
-            and m.expires_at <= transaction_timestamp()",
+        "with expired as (
+             delete from extractor.media_archives where expires_at <= transaction_timestamp()
+             returning run_id, digest_hex
+         ), unnamed as (
+             delete from extractor.artifacts a using expired e
+              where a.run_id = e.run_id and a.digest_hex = e.digest_hex
+                and a.kind = 'archived_media'
+         )
+         insert into extractor.blob_erasure_queue (digest_hex)
+         select distinct digest_hex from expired
+         on conflict do nothing",
     )
     .execute(pool)
     .await
     .map_err(PersistenceError::Query)?;
-    let removed = sqlx::query(
-        "delete from extractor.media_archives where expires_at <= transaction_timestamp()",
-    )
-    .execute(pool)
-    .await
-    .map_err(PersistenceError::Query)?;
-    let _ = removed;
-    Ok(digests)
+    Ok(())
 }

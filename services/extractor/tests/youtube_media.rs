@@ -18,7 +18,9 @@ use extractor_service::DownloadedMedia;
 use extractor_service::MediaArchiver;
 use extractor_service::MediaDownloadError;
 use extractor_service::MediaDownloader;
+use extractor_service::StoreGate;
 use extractor_service::YtDlpDownloader;
+use extractor_service::sweep_files;
 use extractor_test_support::TemporaryBlobRoot;
 
 const VIDEO_A: &str = "AAAAAAAAAAA";
@@ -372,6 +374,95 @@ async fn stored_media_commits_accounting_within_remaining_budget()
     assert_eq!(length_bytes, 2);
     assert_eq!(digest_hex.len(), 64);
     assert_eq!(unexpired_media_bytes(pool).await?, 2);
+    database.cleanup().await?;
+    Ok(())
+}
+
+// --- The files that no archive needs any more ---------------------------------------------------
+
+/// Files of the store.
+fn stored_files(root: &TemporaryBlobRoot) -> usize {
+    fn count(directory: &Path) -> usize {
+        std::fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| {
+                let path = entry.path();
+                if path.is_dir() { count(&path) } else { 1 }
+            })
+            .sum()
+    }
+    count(&root.path().join("sha256"))
+}
+
+async fn rows(pool: &sqlx::PgPool) -> Result<(i64, i64, i64), sqlx::Error> {
+    sqlx::query_as(
+        "select (select count(*) from extractor.media_archives),
+                (select count(*) from extractor.artifacts),
+                (select count(*) from extractor.blob_erasure_queue)",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// Two archives can have the same bytes. The file goes with the last of them.
+#[tokio::test]
+async fn an_expired_archive_leaves_no_row_and_no_file() -> Result<(), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let pool = database.database.pool();
+    let root = TemporaryBlobRoot::create().await?;
+    let store = BlobStore::new(root.path());
+    let gate = StoreGate::default();
+    let first = succeeded_run(pool, "https://www.youtube.com/watch?v=A").await?;
+    let second = succeeded_run(pool, "https://www.youtube.com/watch?v=B").await?;
+    seed_archive(pool, &store, first, VIDEO_A, &[0u8; 128]).await?;
+    seed_archive(pool, &store, second, VIDEO_B, &[0u8; 128]).await?;
+    assert!(sweep_files(pool, &store, &gate).await?);
+    assert_eq!((rows(pool).await?, stored_files(&root)), ((2, 2, 0), 1));
+
+    for (video, left) in [(VIDEO_A, 1), (VIDEO_B, 0)] {
+        sqlx::query(
+            "update extractor.media_archives
+                set created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'
+              where video_id = $1",
+        )
+        .bind(video)
+        .execute(pool)
+        .await?;
+        assert!(sweep_files(pool, &store, &gate).await?);
+        // The queue keeps the digest until the last archive of the file is gone.
+        assert_eq!(rows(pool).await?, (left, left, left), "{video}");
+        assert_eq!(stored_files(&root), usize::try_from(left)?, "{video}");
+    }
+    database.cleanup().await?;
+    Ok(())
+}
+
+/// An archive that gets no row has stored its bytes already: the budget went to another one, or the
+/// user removed the document during the download.
+#[tokio::test]
+async fn a_refused_archive_leaves_no_file() -> Result<(), Box<dyn std::error::Error>> {
+    let database = TestDatabase::create().await?;
+    let pool = database.database.pool();
+    let root = TemporaryBlobRoot::create().await?;
+    let store = BlobStore::new(root.path());
+    let run_id = succeeded_run(pool, "https://www.youtube.com/watch?v=A").await?;
+    for (run_id, budget) in [(run_id, 1), (uuid::Uuid::now_v7(), i64::MAX)] {
+        let bytes = bytes::Bytes::from_static(b"video");
+        let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(bytes)]);
+        let reference = store.store("video/mp4", stream).await?;
+        let record = extractor_persistence::MediaArchiveRecord {
+            run_id,
+            video_id: VIDEO_A,
+            reference: &reference,
+            retention_hours: 24,
+        };
+        assert!(!reserve_media_archive(pool, &record, budget).await?);
+        assert_eq!((rows(pool).await?, stored_files(&root)), ((0, 0, 1), 1));
+        assert!(sweep_files(pool, &store, &StoreGate::default()).await?);
+        assert_eq!((rows(pool).await?, stored_files(&root)), ((0, 0, 0), 0));
+    }
     database.cleanup().await?;
     Ok(())
 }

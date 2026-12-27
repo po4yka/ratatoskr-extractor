@@ -56,10 +56,10 @@ The transcript flow is never repeated by itself after one of these.
 - A process archives one item at a time. A video that already has an unexpired archive is skipped, also when two runs of it are in progress.
 - `yt-dlp` runs with an empty environment, fixed arguments, only IPv4 and no playlist. It resolves names and follows redirects itself, so the address policy of [URL routing](safe-url-routing.md) does not cover it. It is killed at the timeout (900 s) and limited to a height of 1080.
 - One item may have 2 GiB. The size is checked after the download and again while the file is copied into the store; an oversized item leaves no artifact and no row.
-- All unexpired archives together may have 8 GiB, a limit not below the item limit. An exhausted total skips the download. The total is checked again under a database lock when the item is recorded. An item that this check refuses gets no row, but its bytes stay in the store.
+- All unexpired archives together may have 8 GiB, a limit not below the item limit. An exhausted total skips the download. The total is checked again under a database lock when the item is recorded. An item that this check refuses gets no row, and its bytes are erased by the next sweep. The same happens when the user [removes the document](library-removal.md) during the download.
 - The recorded outcome is `disabled`, `skipped_duplicate`, `skipped_budget`, `stored`, `failed` or `error`. An oversized item is recorded as `skipped_budget`.
 - The stored record has only `BlobRef` fields and an expiry, never a path. The media type is `video/mp4`.
 - Retention is 24 hours. An expired archive stops counting against the total at once.
-- Planned: deletion of expired bytes and rows. The query that deletes the rows and returns the digests exists in `crates/persistence/src/records.rs`, but nothing in the service calls it.
+- A sweep at the start of the process and every 10 minutes deletes the rows of the expired archives, and then their files. A file that another row names stays. Files are erased only while no run works, so a sweep that meets a run leaves them to the next one.
 
 Tests: `services/extractor/tests/youtube_media.rs`.
