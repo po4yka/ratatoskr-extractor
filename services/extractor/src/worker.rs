@@ -15,7 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::memory::MemoryBudget;
 use crate::pipeline::count_completion;
-use crate::{AdmissionController, AdmissionPermit, PeerBlobs, ProcessError, process_run};
+use crate::{
+    AdmissionController, AdmissionPermit, PeerBlobs, ProcessError, StoreGate, process_run,
+};
 
 /// Name under which this service leases runs.
 const CLAIMED_BY: &str = "extractor";
@@ -40,6 +42,8 @@ pub struct Worker {
     /// The memory of all parsers. It belongs to the process and not to one call of [`Worker::run`]:
     /// a parser thread cannot be stopped, so it can outlive the call that started it.
     pub memory: MemoryBudget,
+    /// Keeps the erasure of files away from the runs in progress.
+    pub gate: StoreGate,
     /// Validated process configuration.
     pub config: ExtractorConfig,
 }
@@ -109,6 +113,7 @@ impl Worker {
     /// Runs one claimed run until it ends, its owner cancels it, or shutdown gives it up. A run that
     /// is given up keeps its lease and is claimed again after it expires.
     async fn process(&self, permit: AdmissionPermit, run: &QueuedRun) -> Result<(), ProcessError> {
+        let _storing = self.gate.storing().await;
         if cancellation_requested(&self.pool, run.run_id).await? {
             return self.end_cancelled(run).await;
         }

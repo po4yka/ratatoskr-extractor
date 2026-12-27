@@ -38,6 +38,10 @@ one. It stops only runs of the named operation that belong to the tenant of the 
 answers with its entries. It exists only when its service secret is set. See
 [Feed reader](specs/feed-reader.md).
 
+On the same listener, `POST /internal/library/removals` removes a document that a user deleted, with
+its rows and files, and `POST /internal/library/removed-addresses/check` says whether the user removed
+the document of an address. See [Removal of a document](specs/library-removal.md).
+
 ## Outbound
 
 `evt.content.document.extracted.v1` carries `ContentDocumentExtracted`: the `document` inline, and

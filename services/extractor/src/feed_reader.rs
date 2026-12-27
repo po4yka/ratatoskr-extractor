@@ -48,12 +48,12 @@ struct FeedReader {
 pub fn feed_reader_router(
     fetcher: &SafeFetcher,
     admission: AdmissionController,
-    secret: SecretString,
+    secret: Arc<SecretString>,
 ) -> Router {
     let state = FeedReader {
         fetcher: fetcher.with_body_limit(MAX_FEED_BYTES),
         admission,
-        secret: Arc::new(secret),
+        secret,
         reads: Arc::new(Semaphore::new(MAX_PARALLEL_READS)),
     };
     Router::new()
@@ -203,7 +203,7 @@ async fn read_feed(State(reader): State<FeedReader>, request: Request) -> Respon
 
 impl FeedReader {
     async fn answer(&self, request: Request) -> Result<Answer, Refusal> {
-        if !self.authorized(&request) {
+        if !authorized(&request, &self.secret) {
             return Err(Refusal::Unauthorized);
         }
         let body = axum::body::to_bytes(request.into_body(), MAX_REQUEST_BYTES)
@@ -234,17 +234,6 @@ impl FeedReader {
             () = stop.cancelled() => Err(Refusal::Busy),
             answer = self.read(request, read) => answer,
         }
-    }
-
-    fn authorized(&self, request: &Request) -> bool {
-        let sent = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
-            .unwrap_or_default();
-        // Digests have one length and tell nothing about the secret, so their comparison may stop
-        // at the first difference.
-        Sha256::digest(sent) == Sha256::digest(self.secret.expose_secret().as_bytes())
     }
 
     async fn read(&self, request: FeedRead, read: OwnedSemaphorePermit) -> Result<Answer, Refusal> {
@@ -315,6 +304,18 @@ impl FeedReader {
     }
 }
 
+/// Whether the caller sent the secret of the listener.
+pub(crate) fn authorized(request: &Request, secret: &SecretString) -> bool {
+    let sent = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
+        .unwrap_or_default();
+    // Digests have one length and tell nothing about the secret, so their comparison may stop
+    // at the first difference.
+    Sha256::digest(sent) == Sha256::digest(secret.expose_secret().as_bytes())
+}
+
 /// The longer of the waits that the headers and the document ask for. None is no wish.
 fn refresh_hint(max_age: Option<u64>, of_feed: Option<u64>) -> Option<u64> {
     max_age
@@ -343,7 +344,7 @@ fn fetch_failure(error: &SafeFetchError) -> Answer {
     })
 }
 
-fn json(status: StatusCode, value: &impl serde::Serialize) -> Response {
+pub(crate) fn json(status: StatusCode, value: &impl serde::Serialize) -> Response {
     // These values have only text keys, so they always serialize.
     let body = serde_json::to_vec(value).unwrap_or_default();
     (

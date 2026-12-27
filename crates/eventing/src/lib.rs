@@ -19,7 +19,8 @@ pub const COMMAND_STREAM: &str = "ratatoskr_commands";
 pub use bus::{BusConnection, BusError};
 pub use cancel::{cancel_run, cancellation_requested, consume_cancel};
 pub use capture::{
-    CaptureCommand, CaptureSource, claim_queued_run, consume_capture, decode_capture, renew_lease,
+    CaptureCommand, CaptureSource, claim_queued_run, consume_capture, decode_capture,
+    normalized_address, renew_lease,
 };
 pub use completion::{
     complete_blob_document, complete_document, fail_run, record_fetch, reject_blob_quality,

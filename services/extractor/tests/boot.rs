@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use extractor_eventing::BusConnection;
 use extractor_persistence::test_support::TestDatabase;
-use extractor_service::FEED_READ_ROUTE;
+use extractor_service::{FEED_READ_ROUTE, REMOVAL_ROUTE, REMOVED_ADDRESS_ROUTE};
 use extractor_test_support::TemporaryBlobRoot;
 use sqlx::ConnectOptions as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -75,9 +75,11 @@ async fn configured_process_serves_each_route_on_its_listener()
         assert_eq!(http_status(address, path).await?, 200);
     }
     assert_eq!(http_status(address, "/fetch").await?, 404);
-    assert_eq!(http_status(address, FEED_READ_ROUTE).await?, 404);
-    // The route takes only POST, and the listener has nothing else.
-    assert_eq!(http_status(api, FEED_READ_ROUTE).await?, 405);
+    // The routes take only POST, and the listener has nothing else.
+    for route in [FEED_READ_ROUTE, REMOVAL_ROUTE, REMOVED_ADDRESS_ROUTE] {
+        assert_eq!(http_status(address, route).await?, 404);
+        assert_eq!(http_status(api, route).await?, 405);
+    }
     assert_eq!(http_status(api, "/metrics").await?, 404);
 
     // Two probes leave no trace. A wrong secret and a wrong request do, one each.

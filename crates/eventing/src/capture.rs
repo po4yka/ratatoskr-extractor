@@ -325,6 +325,7 @@ async fn url_source(
         .normalized()
         .host_str()
         .ok_or(ConsumeError::InvalidUrlScheme)?;
+    refuse_removed_address(transaction, command, normalized_url).await?;
     let route = classify(&normalized);
     let source_id = sqlx::query_scalar::<_, uuid::Uuid>(
         "insert into extractor.sources
@@ -350,6 +351,42 @@ async fn url_source(
         normalizer_version: "url-v1",
         parser_version: parser_version(route),
     })
+}
+
+/// Keeps an address away whose document the owner deleted.
+///
+/// Only a capture that the owner sent after the deletion brings it back. Any other one, for example of
+/// a link in a synchronized post, gets a cancel, which ends its run before it starts.
+async fn refuse_removed_address(
+    transaction: &mut PgTransaction<'_>,
+    command: &CaptureCommand,
+    normalized_url: &str,
+) -> Result<(), ConsumeError> {
+    let sent_by_owner = command.producer.as_str() == "ratatoskr-platform";
+    let owner = command.tenant_id.user_id().0;
+    sqlx::query(
+        "delete from extractor.removed_addresses
+          where owner_id = $1 and address_digest = sha256(convert_to($2, 'UTF8'))
+            and $3 and removed_at < $4::timestamptz",
+    )
+    .bind(owner)
+    .bind(normalized_url)
+    .bind(sent_by_owner)
+    .bind(command.requested_at.to_string())
+    .execute(&mut **transaction)
+    .await?;
+    sqlx::query(
+        "insert into extractor.operation_cancels (operation_id, owner_id, received_at)
+         select $3, owner_id, transaction_timestamp() from extractor.removed_addresses
+          where owner_id = $1 and address_digest = sha256(convert_to($2, 'UTF8'))
+         on conflict do nothing",
+    )
+    .bind(owner)
+    .bind(normalized_url)
+    .bind(command.operation_id.0)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
 }
 
 /// Records a peer-owned blob as a source and returns the command's claim for its run. The address
@@ -434,6 +471,13 @@ async fn enqueue_queued_report(
         extensions: Extensions::new(),
     })?;
     Ok(outbox::enqueue(transaction, &OutboxMessage::event(&envelope)?).await?)
+}
+
+/// The form of an address that names its source, or `None` for one that no capture accepts.
+#[must_use]
+pub fn normalized_address(address: &str) -> Option<String> {
+    let normalized = normalize(address, &routing_policy()).ok()?;
+    Some(normalized.normalized().as_str().to_owned())
 }
 
 fn routing_policy() -> RoutingPolicy {

@@ -4,6 +4,7 @@
 
 mod escalation;
 mod feed_reader;
+mod library_removal;
 mod memory;
 mod pdf_run;
 mod peer_blobs;
@@ -14,6 +15,7 @@ mod youtube_media;
 pub mod youtube_pipeline;
 
 pub use feed_reader::{FEED_READ_ROUTE, feed_reader_router};
+pub use library_removal::{REMOVAL_ROUTE, REMOVED_ADDRESS_ROUTE, StoreGate, library_router};
 pub use memory::{MemoryBudget, RunMemory};
 pub use peer_blobs::PeerBlobs;
 pub use pipeline::{

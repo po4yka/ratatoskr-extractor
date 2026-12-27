@@ -13,7 +13,7 @@ How the extractor process is configured, observed and stopped. The operator sees
 | Area | Defaults |
 |---|---|
 | `admin.bind` | `127.0.0.1:9088`, port must not be 0; the shipped example binds the same address |
-| `api` | `bind` `127.0.0.1:8102`, `feed_reader_service_secret` unset: no listener. See `feed-reader.md` |
+| `api` | `bind` `127.0.0.1:8102`, `feed_reader_service_secret` unset: no listener. See `feed-reader.md` and `library-removal.md` |
 | `blobs.root` | no default, must be set and absolute |
 | `database` | `max_connections` 10 (1 to 100), `acquire_timeout_ms` 5000 |
 | `bus` | `url` `nats://127.0.0.1:4222` without credentials in it, `poll_interval_ms` 100, `outbox_batch_size` 32 (1 to 1000), `worker_lease_seconds` 60 (1 to 3600, more than the total fetch timeout) |

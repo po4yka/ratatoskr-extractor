@@ -24,6 +24,7 @@ async fn owned_schema_applies_once_with_all_item_six_tables()
         tables,
         [
             "artifacts",
+            "blob_erasure_queue",
             "candidates",
             "extraction_runs",
             "fetches",
@@ -32,6 +33,7 @@ async fn owned_schema_applies_once_with_all_item_six_tables()
             "operation_cancels",
             "outbox",
             "provider_resolutions",
+            "removed_addresses",
             "render_budgets",
             "sources",
         ]

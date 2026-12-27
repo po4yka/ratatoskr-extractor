@@ -162,7 +162,8 @@ Platform reads feeds through `POST /internal/feeds/read` (`docs/specs/feed-reade
 is off until `RATATOSKR__API__FEED_READER_SERVICE_SECRET` is set in `/etc/ratatoskr/extractor.conf`;
 Platform holds the same value. Make it with `openssl rand -hex 32` and keep it out of Git. The port is
 `RATATOSKR__API__BIND`, by default `127.0.0.1:8102`. Never publish it: whoever holds the secret can
-make the host send requests to public addresses.
+make the host send requests to public addresses, and can remove the documents of a user whose id is
+known: Platform removes documents over the same listener (`docs/specs/library-removal.md`).
 
 ## Outbox delivery and readiness
 

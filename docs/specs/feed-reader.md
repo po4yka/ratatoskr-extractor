@@ -4,7 +4,7 @@ An internal route that reads one feed for Platform. Platform keeps the subscript
 
 ## Listener
 
-- `POST /internal/feeds/read` on `api.bind`, by default `127.0.0.1:8102`. Only a loopback address with a non-zero port that is not `admin.bind` is accepted. No operator route is served there, and this route is not on the operator listener.
+- `POST /internal/feeds/read` on `api.bind`, by default `127.0.0.1:8102`. Only a loopback address with a non-zero port that is not `admin.bind` is accepted. The listener also has the routes of `library-removal.md`. No operator route is served there, and this route is not on the operator listener.
 - The listener exists only when `api.feed_reader_service_secret` is set. The secret has at least 32 visible ASCII characters.
 - The caller sends `Authorization: Bearer <secret>`. The credential is checked before the body is read.
 

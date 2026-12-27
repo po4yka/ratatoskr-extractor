@@ -2,10 +2,14 @@
 
 //! Extractor-owned `PostgreSQL` pool and current schema.
 
+mod library_removal;
 mod records;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
+pub use library_removal::{
+    Removal, file_erased, is_removed_address, remove_document, unused_files,
+};
 pub use records::{
     ArtifactKind, ArtifactRecord, CandidateRecord, FetchRecord, MediaArchiveRecord,
     delete_expired_media, has_unexpired_media_for_video, record_artifact, record_candidate,

@@ -37,7 +37,11 @@ impl Fixture {
         config.max_retries = 1;
         let fetcher = SafeFetcher::new_for_test(config, BlobStore::new(root.path()))?;
         let admission = AdmissionController::new();
-        let router = feed_reader_router(&fetcher, admission.clone(), SecretString::from(SECRET));
+        let router = feed_reader_router(
+            &fetcher,
+            admission.clone(),
+            Arc::new(SecretString::from(SECRET)),
+        );
         Ok(Self {
             server,
             root,
